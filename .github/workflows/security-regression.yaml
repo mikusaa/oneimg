@@ -37,6 +37,7 @@ jobs:
         run: |
           pnpm install --frozen-lockfile
           pnpm run openapi:check
+          pnpm run test:unit
           pnpm run build
       - name: 后端和竞态回归
         run: |
@@ -87,6 +88,7 @@ jobs:
         run: |
           pnpm install --frozen-lockfile
           pnpm run openapi:check
+          pnpm run test:unit
           pnpm run build
       - name: 数据库、初始化、服务、API、本地导入和停机迁移
         run: go test ./...
