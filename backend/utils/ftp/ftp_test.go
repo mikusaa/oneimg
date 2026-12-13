@@ -346,3 +346,121 @@ func TestDialAddressIPv6Formatting(t *testing.T) {
 		}
 	}
 }
+
+func TestFTPUtilReuseSurvivesPriorOperationContextCancel(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+		reply := func(value string) { _, _ = fmt.Fprintf(conn, "%s\r\n", value) }
+		reply("220 test FTP")
+		files := map[string][]byte{}
+		var passive net.Listener
+		defer func() {
+			if passive != nil {
+				_ = passive.Close()
+			}
+		}()
+		scanner := bufio.NewScanner(conn)
+		for scanner.Scan() {
+			command, arg, _ := strings.Cut(scanner.Text(), " ")
+			switch command {
+			case "USER":
+				reply("331 password required")
+			case "PASS":
+				reply("230 logged in")
+			case "FEAT":
+				reply("211 no extensions")
+			case "TYPE", "OPTS", "NOOP":
+				reply("200 OK")
+			case "PWD":
+				reply(`257 "/home/test"`)
+			case "EPSV", "PASV":
+				passive, err = net.Listen("tcp", "127.0.0.1:0")
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				port := passive.Addr().(*net.TCPAddr).Port
+				if command == "EPSV" {
+					reply(fmt.Sprintf("229 Entering Extended Passive Mode (|||%d|)", port))
+				} else {
+					reply(fmt.Sprintf("227 Entering Passive Mode (127,0,0,1,%d,%d)", port/256, port%256))
+				}
+			case "MKD":
+				reply(`257 "created"`)
+			case "DELE":
+				delete(files, arg)
+				reply("250 deleted")
+			case "LIST", "STOR", "RETR":
+				reply("150 transferring")
+				data, err := passive.Accept()
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				switch command {
+				case "LIST":
+					for key, body := range files {
+						if path.Dir(key) == arg {
+							_, _ = fmt.Fprintf(data, "-rw-r--r-- 1 owner group %d Jan 01 00:00 %s\r\n", len(body), path.Base(key))
+						}
+					}
+				case "STOR":
+					files[arg], _ = io.ReadAll(data)
+				case "RETR":
+					_, _ = data.Write(files[arg])
+				}
+				_ = data.Close()
+				_ = passive.Close()
+				passive = nil
+				reply("226 complete")
+			case "QUIT":
+				reply("221 goodbye")
+				return
+			default:
+				reply("502 unsupported")
+			}
+		}
+	}()
+
+	host, portStr, _ := net.SplitHostPort(listener.Addr().String())
+	port, _ := strconv.Atoi(portStr)
+	client := NewFTPUtil(FTPConfig{Host: host, Port: port, User: "test", Password: "test-only", Timeout: 5})
+	defer func() {
+		_ = client.Close()
+		<-done
+	}()
+
+	// First operation opens the control connection with a short-lived context, then cancels it.
+	opCtx, cancel := context.WithCancel(context.Background())
+	if err := client.UploadCreate(opCtx, "/uploads/first.png", bytes.NewReader([]byte("one"))); err != nil {
+		cancel()
+		t.Fatalf("first UploadCreate failed: %v", err)
+	}
+	cancel()
+
+	// Subsequent operations with a fresh context must reuse the live control connection cleanly.
+	if err := client.UploadCreate(context.Background(), "/uploads/second.png", bytes.NewReader([]byte("two"))); err != nil {
+		t.Fatalf("second UploadCreate failed after prior context cancel: %v", err)
+	}
+	client.SetContext(context.Background())
+	got, _, err := client.GetFileStream("/uploads/second.png")
+	if err != nil || string(got) != "two" {
+		t.Fatalf("GetFileStream after prior cancel = (%q, %v), want (two, nil)", string(got), err)
+	}
+	if err := client.DeleteImageContext(context.Background(), "/uploads/second.png"); err != nil {
+		t.Fatalf("DeleteImageContext after prior cancel failed: %v", err)
+	}
+}

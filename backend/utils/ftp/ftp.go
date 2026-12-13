@@ -12,6 +12,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jlaffaye/ftp"
@@ -62,15 +63,22 @@ type FTPConfig struct {
 
 // FTP has no atomic create-if-absent. Fail closed when listing cannot establish absence.
 func (f *FTPUtil) UploadCreate(ctx context.Context, rawPath string, body io.Reader) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	cleanPath, err := ValidateObjectPath(rawPath)
 	if err != nil {
 		return err
 	}
-	f.config.Context = ctx
+	f.SetContext(ctx)
 	client, err := f.GetClient()
 	if err != nil {
 		return err
 	}
+	defer f.WatchControl(ctx)()
 	dir := path.Dir(cleanPath)
 	if err := f.makeDirRecursive(client, dir); err != nil {
 		return err
@@ -94,9 +102,9 @@ func (f *FTPUtil) UploadCreate(ctx context.Context, rawPath string, body io.Read
 // FTPUtil FTP工具类
 type FTPUtil struct {
 	config      FTPConfig
+	ctxMu       sync.Mutex
 	conn        *ftp.ServerConn // FTP连接实例
 	controlConn net.Conn
-	connCtx     context.Context
 }
 
 // NewFTPUtil 初始化FTP工具类
@@ -115,55 +123,107 @@ func NewFTPUtil(config FTPConfig) *FTPUtil {
 
 // SetContext updates the request context used for subsequent dials/operations.
 func (f *FTPUtil) SetContext(ctx context.Context) {
+	f.ctxMu.Lock()
 	f.config.Context = ctx
+	f.ctxMu.Unlock()
+}
+
+func (f *FTPUtil) currentContext() context.Context {
+	f.ctxMu.Lock()
+	ctx := f.config.Context
+	f.ctxMu.Unlock()
+	if ctx == nil {
+		return context.Background()
+	}
+	return ctx
+}
+
+// WatchControl binds ctx cancellation to the live control connection for the
+// duration of a single operation. The returned cleanup unregisters the watcher
+// before a caller's defer cancel() can tear down the pooled connection, and
+// drops the cached connection if ctx actually cancelled it.
+func (f *FTPUtil) WatchControl(ctx context.Context) func() {
+	if ctx == nil || ctx.Done() == nil || f.controlConn == nil {
+		return func() {}
+	}
+	conn := f.controlConn
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	return func() {
+		if !stop() {
+			f.conn = nil
+			f.controlConn = nil
+		}
+	}
 }
 
 // GetClient 获取FTP客户端连接（复用已有连接，断开则重连）
 func (f *FTPUtil) GetClient() (*ftp.ServerConn, error) {
+	dialCtx := f.currentContext()
+	if err := dialCtx.Err(); err != nil {
+		return nil, err
+	}
 	if f.conn != nil {
-		if err := f.conn.NoOp(); err == nil {
+		stop := f.WatchControl(dialCtx)
+		err := f.conn.NoOp()
+		stop()
+		if err == nil {
 			return f.conn, nil
 		}
-		_ = f.conn.Quit()
-		f.conn = nil
-		f.controlConn = nil
-		f.connCtx = nil
+		if f.conn != nil {
+			_ = f.conn.Quit()
+			f.conn = nil
+			f.controlConn = nil
+		}
 	}
 
 	addr := dialAddress(f.config.Host, f.config.Port)
 
-	requestCtx := f.config.Context
-	if requestCtx == nil {
-		requestCtx = context.Background()
-	}
 	dialer := &net.Dialer{Timeout: time.Duration(f.config.Timeout) * time.Second}
 	var controlConn net.Conn
+	var stopControlDial func() bool
 	conn, err := ftp.Dial(addr,
 		ftp.DialWithTimeout(time.Duration(f.config.Timeout)*time.Second),
 		ftp.DialWithDialFunc(func(network, address string) (net.Conn, error) {
-			connection, err := dialer.DialContext(requestCtx, network, address)
+			opCtx := f.currentContext()
+			connection, err := dialer.DialContext(opCtx, network, address)
 			if err != nil {
 				return nil, err
 			}
 			if controlConn == nil {
 				controlConn = connection
+				if opCtx.Done() != nil {
+					stopControlDial = context.AfterFunc(opCtx, func() { _ = connection.Close() })
+				}
+				return connection, nil
 			}
-			stop := context.AfterFunc(requestCtx, func() { _ = connection.Close() })
+			stop := context.AfterFunc(opCtx, func() { _ = connection.Close() })
 			return &requestConn{Conn: connection, stop: stop}, nil
 		}),
 	)
 	if err != nil {
+		if stopControlDial != nil {
+			stopControlDial()
+		}
 		return nil, fmt.Errorf("FTP连接失败: %w", err)
 	}
 
 	if err := conn.Login(f.config.User, f.config.Password); err != nil {
+		if stopControlDial != nil {
+			stopControlDial()
+		}
 		_ = conn.Quit()
 		return nil, fmt.Errorf("FTP登录失败: %w", err)
+	}
+	if stopControlDial != nil && !stopControlDial() {
+		_ = conn.Quit()
+		if ctxErr := dialCtx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		return nil, fmt.Errorf("FTP连接已取消")
 	}
 
 	f.conn = conn
 	f.controlConn = controlConn
-	f.connCtx = requestCtx
 	return conn, nil
 }
 
@@ -180,6 +240,7 @@ func (f *FTPUtil) UploadImage(remotePath string, imgBytes []byte, contentType st
 	if err != nil {
 		return err
 	}
+	defer f.WatchControl(f.currentContext())()
 
 	remoteDir := path.Dir(cleanPath)
 	if err := f.makeDirRecursive(client, remoteDir); err != nil {
@@ -206,6 +267,7 @@ func (f *FTPUtil) GetFileStream(remotePath string) ([]byte, int64, error) {
 	if err != nil {
 		return nil, 0, err
 	}
+	defer f.WatchControl(f.currentContext())()
 
 	resp, err := client.Retr(cleanPath)
 	if err != nil {
@@ -239,7 +301,7 @@ func (f *FTPUtil) DeleteImageContext(ctx context.Context, remotePath string) err
 	if err != nil {
 		return err
 	}
-	f.config.Context = ctx
+	f.SetContext(ctx)
 	client, err := f.GetClient()
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -247,11 +309,7 @@ func (f *FTPUtil) DeleteImageContext(ctx context.Context, remotePath string) err
 		}
 		return err
 	}
-	if ctx.Done() != nil && f.connCtx != ctx && f.controlConn != nil {
-		conn := f.controlConn
-		stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
-		defer stop()
-	}
+	defer f.WatchControl(ctx)()
 
 	if err := client.Delete(cleanPath); err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -302,7 +360,6 @@ func (f *FTPUtil) Close() error {
 		err := f.conn.Quit()
 		f.conn = nil
 		f.controlConn = nil
-		f.connCtx = nil
 		return err
 	}
 	return nil

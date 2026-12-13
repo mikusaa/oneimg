@@ -51,7 +51,10 @@ func (s *ftpStore) Delete(ctx context.Context, key string) error {
 
 func (s *ftpStore) TestConnection(ctx context.Context) (string, error) {
 	testCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
+	defer func() {
+		cancel()
+		s.client.SetContext(context.Background())
+	}()
 	s.client.SetContext(testCtx)
 	testPath := ".oneimg-connection-test-" + uuid.NewString() + ".txt"
 	if err := s.client.UploadImage(testPath, []byte("oneimg storage test"), "text/plain"); err != nil {
@@ -81,8 +84,10 @@ func (s *ftpStore) OpenMedia(ctx context.Context, req MediaRequest) (*MediaResul
 	if err != nil {
 		return &MediaResult{StatusCode: http.StatusBadGateway, ContentLength: -1}, nil
 	}
+	stopControl := s.client.WatchControl(ctx)
 	size, err := conn.FileSize(cleanPath)
 	if err != nil {
+		stopControl()
 		return &MediaResult{StatusCode: http.StatusBadGateway, ContentLength: -1}, nil
 	}
 
@@ -93,6 +98,7 @@ func (s *ftpStore) OpenMedia(ctx context.Context, req MediaRequest) (*MediaResul
 	}
 	start, length, partial, err := SingleRange(raw, size)
 	if err != nil {
+		stopControl()
 		return &MediaResult{
 			StatusCode:    http.StatusRequestedRangeNotSatisfiable,
 			ContentLength: -1,
@@ -100,6 +106,7 @@ func (s *ftpStore) OpenMedia(ctx context.Context, req MediaRequest) (*MediaResul
 		}, nil
 	}
 	if req.Method == http.MethodHead {
+		stopControl()
 		return &MediaResult{
 			StatusCode:    http.StatusOK,
 			ContentLength: size,
@@ -113,6 +120,7 @@ func (s *ftpStore) OpenMedia(ctx context.Context, req MediaRequest) (*MediaResul
 		start = 0
 		length = size
 	}
+	stopControl()
 	if err != nil {
 		return &MediaResult{StatusCode: http.StatusBadGateway, ContentLength: -1}, nil
 	}
