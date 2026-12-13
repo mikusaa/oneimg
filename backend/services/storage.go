@@ -73,6 +73,15 @@ func NewStorageService(db *gorm.DB) *StorageService {
 	return &StorageService{db: db, uploadsPath: "uploads", filesystemMetrics: readFilesystemMetrics}
 }
 
+func (s *StorageService) WithContext(ctx context.Context) *StorageService {
+	if s == nil {
+		return nil
+	}
+	cp := *s
+	cp.db = s.db.WithContext(ctx)
+	return &cp
+}
+
 func (s *StorageService) List() ([]StorageBucketSummary, error) {
 	items := make([]models.Buckets, 0)
 	if err := s.db.Where("type <> ?", "telegram").Order("id ASC").Find(&items).Error; err != nil {
@@ -318,6 +327,7 @@ func (s *StorageService) SetDisabled(id int, disabled bool) (models.Buckets, err
 
 // Delete 删除存储及其图片记录、标签关联和用户授权。purgeObjects 为 false 时保留远端物理对象。
 func (s *StorageService) Delete(ctx context.Context, id int, purgeObjects bool) error {
+	s = s.WithContext(ctx)
 	storageTopology.RLock()
 	defer storageTopology.RUnlock()
 	if id == 1 {
@@ -424,6 +434,7 @@ func (s *StorageService) deleteBucketRecords(id int, bucket models.Buckets) erro
 }
 
 func (s *StorageService) TestConnection(ctx context.Context, actor models.User, input StorageInput, existingID *int) (string, error) {
+	s = s.WithContext(ctx)
 	can := func(code string) bool {
 		return actor.ID == models.SuperAdminID || (actor.Role == models.RoleAdmin && actor.Permission.HasPermission(code))
 	}

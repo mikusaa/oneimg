@@ -1,6 +1,7 @@
 package services
 
 import (
+	"context"
 	"crypto/rand"
 	"errors"
 	"strings"
@@ -41,6 +42,16 @@ type UserRecord struct {
 }
 
 func NewUserService(db *gorm.DB) *UserService { return &UserService{db: db} }
+
+func (s *UserService) WithContext(ctx context.Context) *UserService {
+	if s == nil {
+		return nil
+	}
+	cp := *s
+	cp.db = s.db.WithContext(ctx)
+	cp.avatars = s.avatars.WithContext(ctx)
+	return &cp
+}
 
 func (s *UserService) List(input UserListQuery) ([]UserRecord, int64, error) {
 	query := s.db.Model(&models.User{})

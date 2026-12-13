@@ -2,14 +2,19 @@ package uploads
 
 import (
 	"bytes"
-	"github.com/gin-gonic/gin"
+	"context"
+	"errors"
+	"fmt"
 	"log"
-	"oneimg/backend/database"
-	"oneimg/backend/interfaces"
-	"oneimg/backend/models"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"oneimg/backend/database"
+	"oneimg/backend/interfaces"
+	"oneimg/backend/models"
+
+	"github.com/gin-gonic/gin"
 )
 
 // ensureUploadDir 确保上传目录存在
@@ -44,29 +49,38 @@ func localThumbnailFilePath(thumbnailPath string) string {
 	return filepath.Join(".", "data", strings.TrimPrefix(thumbnailPath, "/"))
 }
 
-func findDuplicateUploadResult(c *gin.Context, bucket *models.Buckets, contentHash string) *interfaces.ImageUploadResult {
+func findDuplicateUploadResult(c *gin.Context, bucket *models.Buckets, contentHash string) (*interfaces.ImageUploadResult, error) {
 	if strings.TrimSpace(contentHash) == "" || bucket == nil {
-		return nil
+		return nil, nil
 	}
-	log.Println("检查重复图片")
 	db := database.GetDB()
-	if db == nil {
-		return nil
+	if db == nil || db.DB == nil {
+		log.Printf("检查重复图片失败 (database_unavailable)")
+		return nil, errors.New("database unavailable for duplicate lookup")
+	}
+
+	ctx := context.Background()
+	userID := 0
+	if c != nil {
+		userID = c.GetInt("user_id")
+		if c.Request != nil {
+			ctx = c.Request.Context()
+		}
 	}
 
 	var imageModel models.Image
-	result := db.DB.
-		Where("content_hash = ? AND storage = ? AND bucket_id = ? AND user_id = ?", contentHash, bucket.Type, bucket.Id, c.GetInt("user_id")).
+	result := db.DB.WithContext(ctx).
+		Where("content_hash = ? AND storage = ? AND bucket_id = ? AND user_id = ?", contentHash, bucket.Type, bucket.Id, userID).
 		Order("id ASC").
 		Limit(1).
 		Find(&imageModel)
 	if result.Error != nil {
-		log.Printf("检查重复图片失败 (%s)", database.ErrorCode(result.Error))
-		return nil
+		code := database.ErrorCode(result.Error)
+		log.Printf("检查重复图片失败 (%s)", code)
+		return nil, fmt.Errorf("duplicate lookup failed (%s): %w", code, result.Error)
 	}
 	if result.RowsAffected == 0 {
-		log.Println("未发现重复图片，继续上传")
-		return nil
+		return nil, nil
 	}
 	log.Printf("发现重复图片，跳过上传: %s", imageModel.Url)
 
@@ -87,7 +101,7 @@ func findDuplicateUploadResult(c *gin.Context, bucket *models.Buckets, contentHa
 		ContentHash:      imageModel.ContentHash,
 		Duplicate:        true,
 		CreatedAt:        imageModel.CreatedAt.Format("2006-01-02 15:04:05"),
-	}
+	}, nil
 }
 
 // objectDir 生成对象所在目录：\ 按 / 处理，去掉首尾 / 以及 "."、".." 目录段。

@@ -1,6 +1,7 @@
 package services
 
 import (
+	"context"
 	"errors"
 	"strings"
 
@@ -55,6 +56,15 @@ type SettingsPatch struct {
 }
 
 func NewSettingsService(db *gorm.DB) *SettingsService { return &SettingsService{db: db} }
+
+func (s *SettingsService) WithContext(ctx context.Context) *SettingsService {
+	if s == nil {
+		return nil
+	}
+	cp := *s
+	cp.db = s.db.WithContext(ctx)
+	return &cp
+}
 
 func (s *SettingsService) Get() (models.Settings, error) {
 	var item models.Settings

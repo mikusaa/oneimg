@@ -1,6 +1,7 @@
 package services
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -81,6 +82,15 @@ type trendRow struct {
 }
 
 func NewStatsService(db *gorm.DB) *StatsService { return &StatsService{db: db, now: time.Now} }
+
+func (s *StatsService) WithContext(ctx context.Context) *StatsService {
+	if s == nil {
+		return nil
+	}
+	cp := *s
+	cp.db = s.db.WithContext(ctx)
+	return &cp
+}
 
 func (s *StatsService) imageScope(user models.User) *gorm.DB {
 	query := s.db.Model(&models.Image{})

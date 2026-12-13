@@ -15,9 +15,11 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
+	"oneimg/backend/database"
 	"oneimg/backend/models"
 	"oneimg/backend/utils/images"
 	"oneimg/backend/utils/storageobject"
+	"oneimg/internal/testdb"
 )
 
 func TestS3AndR2ConditionalCreation(t *testing.T) {
@@ -124,6 +126,10 @@ func TestUploadKeysFollowStorageType(t *testing.T) {
 
 func TestLocalUploadOutsideUploadsPathStaysInUploadsDirectory(t *testing.T) {
 	t.Chdir(t.TempDir())
+	db := testdb.New(t)
+	origDB := database.GetDB()
+	database.SetDB(db)
+	t.Cleanup(func() { database.SetDB(origDB) })
 	images.InitImageService()
 	var buf bytes.Buffer
 	if err := png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 2, 2))); err != nil {
@@ -277,6 +283,10 @@ func TestSlowStorageWriteDoesNotHoldProcessingSlotAndCleansSpool(t *testing.T) {
 
 func TestExclusiveLocalCreationAndSameNameAcrossUsers(t *testing.T) {
 	t.Chdir(t.TempDir())
+	db := testdb.New(t)
+	origDB := database.GetDB()
+	database.SetDB(db)
+	t.Cleanup(func() { database.SetDB(origDB) })
 	if err := os.WriteFile("existing", []byte("other owner's data"), 0600); err != nil {
 		t.Fatal(err)
 	}

@@ -57,9 +57,9 @@ func (s *Server) getSettings(c *gin.Context) {
 	if !ok {
 		return
 	}
-	item, err := s.services.Settings.Get()
+	item, err := s.svc(c).Settings.Get()
 	if err != nil {
-		writeProblem(c, http.StatusInternalServerError, "settings_read_failed", "读取设置失败")
+		writeInternalProblem(c, "settings_read_failed", "读取设置失败", err)
 		return
 	}
 	result := settingsMapForGroups(item, groups)
@@ -90,7 +90,7 @@ func (s *Server) patchSettings(c *gin.Context) {
 			return
 		}
 	}
-	item, err := s.services.Settings.Update(services.SettingsPatch{
+	item, err := s.svc(c).Settings.Update(services.SettingsPatch{
 		OriginalImage: input.OriginalImage, SaveWebP: input.SaveWebP, Thumbnail: input.Thumbnail,
 		RegistrationEnabled: input.RegistrationEnabled, SaveOriginalName: input.SaveOriginalName,
 		VideoUploadEnabled: input.VideoUploadEnabled, MaxVideoFileSize: input.MaxVideoFileSize,
@@ -118,7 +118,7 @@ func (s *Server) patchSettings(c *gin.Context) {
 		return
 	}
 	if err != nil {
-		writeProblem(c, http.StatusInternalServerError, "settings_update_failed", "更新设置失败，事务已回滚")
+		writeInternalProblem(c, "settings_update_failed", "更新设置失败，事务已回滚", err)
 		return
 	}
 	writeData(c, http.StatusOK, settingsMapForGroups(item, permittedSettingGroups(*user)), nil)

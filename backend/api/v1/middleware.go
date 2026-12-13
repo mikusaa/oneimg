@@ -58,7 +58,7 @@ func (s *Server) requireAuth() gin.HandlerFunc {
 				c.Abort()
 				return
 			}
-			token, user, err := s.services.Tokens.Authenticate(strings.TrimSpace(parts[1]))
+			token, user, err := s.svc(c).Tokens.Authenticate(strings.TrimSpace(parts[1]))
 			if err != nil {
 				c.Header("WWW-Authenticate", "Bearer")
 				writeProblem(c, http.StatusUnauthorized, "invalid_bearer_token", "Token 无效、已过期或已撤销")
@@ -79,7 +79,7 @@ func (s *Server) requireAuth() gin.HandlerFunc {
 			c.Abort()
 			return
 		}
-		user, err := s.services.Accounts.GetActive(userID)
+		user, err := s.svc(c).Accounts.GetActive(userID)
 		version, versionOK := session.Get("auth_version").(int64)
 		if err != nil || !versionOK || version <= 0 || user.AuthVersion != version {
 			session.Clear()
@@ -296,6 +296,6 @@ func tokenServiceError(c *gin.Context, err error) {
 	case errors.Is(err, services.ErrTokenSecretRequired):
 		writeProblem(c, http.StatusServiceUnavailable, "config_secret_required", "服务器未配置 CONFIG_SECRET，无法创建个人 Token")
 	default:
-		writeProblem(c, http.StatusInternalServerError, "internal_error", "Token 操作失败")
+		writeInternalProblem(c, "internal_error", "Token 操作失败", err)
 	}
 }

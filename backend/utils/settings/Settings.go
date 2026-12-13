@@ -1,18 +1,24 @@
 package settings
 
 import (
+	"context"
+
 	"oneimg/backend/database"
 	"oneimg/backend/models"
 )
 
 func GetSettings() (models.Settings, error) {
+	return GetSettingsContext(context.Background())
+}
+
+func GetSettingsContext(ctx context.Context) (models.Settings, error) {
 	// 获取数据库实例
 	db := database.GetDB()
 	if db == nil {
 		return models.Settings{}, nil
 	}
 	var settings models.Settings
-	err := db.DB.First(&settings).Error
+	err := db.DB.WithContext(ctx).First(&settings).Error
 	if err != nil {
 		return settings, err
 	}

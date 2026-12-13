@@ -5,6 +5,8 @@ import (
 	"mime/multipart"
 
 	"oneimg/backend/services"
+
+	"github.com/gin-gonic/gin"
 )
 
 type Server struct {
@@ -21,4 +23,8 @@ func NewServer(svc *services.Services) *Server {
 		importLimiter: services.NewImportLimiter(services.DefaultImportGlobalLimit, services.DefaultImportPerUserLimit),
 		downloadImage: services.DownloadRemoteImage,
 	}
+}
+
+func (s *Server) svc(c *gin.Context) *services.Services {
+	return s.services.WithContext(c.Request.Context())
 }

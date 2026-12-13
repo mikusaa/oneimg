@@ -1,12 +1,15 @@
 package media
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
 	"oneimg/backend/database"
 	"oneimg/backend/models"
+	"oneimg/backend/utils/settings"
 	"oneimg/internal/testdb"
 
 	"github.com/gin-gonic/gin"
@@ -92,5 +95,35 @@ func TestLookupImageByPathPrecedenceOrderAndErrors(t *testing.T) {
 	c.Request = httptest.NewRequest(http.MethodGet, "/uploads/shared.png", nil)
 	if ImageProxy(c) {
 		t.Fatal("expected ImageProxy to return false on DB lookup error")
+	}
+}
+
+func TestImageProxyAndSettingsRespectCanceledContext(t *testing.T) {
+	db := testdb.New(t)
+	if err := db.DB.Create(&models.Settings{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	img := models.Image{FileName: "ctx.png", Url: "/uploads/ctx.png", MimeType: "image/png", Storage: "default", BucketId: 1}
+	if err := db.DB.Create(&img).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	origDB := database.GetDB()
+	database.SetDB(db)
+	t.Cleanup(func() { database.SetDB(origDB) })
+
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if _, err := settings.GetSettingsContext(canceledCtx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("GetSettingsContext(canceled) err = %v, want context.Canceled", err)
+	}
+
+	gin.SetMode(gin.TestMode)
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "/uploads/ctx.png", nil).WithContext(canceledCtx)
+	if ImageProxy(c) {
+		t.Fatal("expected ImageProxy to return false on canceled request context")
 	}
 }

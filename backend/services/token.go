@@ -1,6 +1,7 @@
 package services
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -53,6 +54,15 @@ type CreatedToken struct {
 
 func NewTokenService(db *gorm.DB, configSecret string) *TokenService {
 	return &TokenService{db: db, secret: []byte(strings.TrimSpace(configSecret)), now: time.Now}
+}
+
+func (s *TokenService) WithContext(ctx context.Context) *TokenService {
+	if s == nil {
+		return nil
+	}
+	cp := *s
+	cp.db = s.db.WithContext(ctx)
+	return &cp
 }
 
 func (s *TokenService) List(userID int) ([]models.PersonalAccessToken, error) {
