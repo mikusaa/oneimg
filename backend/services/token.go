@@ -1,6 +1,7 @@
 package services
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -53,6 +54,15 @@ type CreatedToken struct {
 
 func NewTokenService(db *gorm.DB, configSecret string) *TokenService {
 	return &TokenService{db: db, secret: []byte(strings.TrimSpace(configSecret)), now: time.Now}
+}
+
+func (s *TokenService) WithContext(ctx context.Context) *TokenService {
+	if s == nil {
+		return nil
+	}
+	cp := *s
+	cp.db = s.db.WithContext(ctx)
+	return &cp
 }
 
 func (s *TokenService) List(userID int) ([]models.PersonalAccessToken, error) {
@@ -152,7 +162,8 @@ func (s *TokenService) Authenticate(plain string) (*models.PersonalAccessToken, 
 	if err := s.db.Where("prefix = ? AND revoked_at IS NULL", prefix).First(&token).Error; err != nil {
 		return nil, nil, ErrInvalidToken
 	}
-	if token.ExpiresAt != nil && !token.ExpiresAt.After(s.now().UTC()) {
+	now := s.now().UTC()
+	if token.ExpiresAt != nil && !token.ExpiresAt.After(now) {
 		return nil, nil, ErrExpiredToken
 	}
 	expected, err := hex.DecodeString(token.SecretHash)
@@ -173,9 +184,10 @@ func (s *TokenService) Authenticate(plain string) (*models.PersonalAccessToken, 
 	if token.AuthVersion <= 0 || token.AuthVersion != user.AuthVersion || user.PasswordChangeRequired {
 		return nil, nil, ErrInvalidToken
 	}
-	now := s.now().UTC()
-	_ = s.db.Model(&token).Update("last_used_at", &now).Error
-	token.LastUsedAt = &now
+	if token.LastUsedAt == nil || now.Sub(*token.LastUsedAt) >= time.Minute {
+		_ = s.db.Model(&token).Update("last_used_at", &now).Error
+		token.LastUsedAt = &now
+	}
 	return &token, &user, nil
 }
 

@@ -31,6 +31,25 @@ func mediaError(status int, detail string) mediaProxyError {
 	return mediaProxyError{Status: status, Detail: detail}
 }
 
+func lookupImageByPath(db *gorm.DB, cleanPath string) (models.Image, bool, error) {
+	var imageModel models.Image
+	res := db.Where("url = ?", cleanPath).Order("id ASC").Limit(1).Find(&imageModel)
+	if res.Error != nil {
+		return models.Image{}, false, res.Error
+	}
+	if res.RowsAffected > 0 {
+		return imageModel, true, nil
+	}
+	res = db.Where("thumbnail = ?", cleanPath).Order("id ASC").Limit(1).Find(&imageModel)
+	if res.Error != nil {
+		return models.Image{}, false, res.Error
+	}
+	if res.RowsAffected > 0 {
+		return imageModel, true, nil
+	}
+	return models.Image{}, false, nil
+}
+
 func ImageProxy(c *gin.Context) bool {
 	if !AllowReadMethod(c) {
 		return true
@@ -49,9 +68,10 @@ func ImageProxy(c *gin.Context) bool {
 	}
 
 	// 查询图片信息
-	var imageModel models.Image
-	sqlResult := db.DB.Where("Url = ? OR Thumbnail = ?", cleanPath, cleanPath).Limit(1).Find(&imageModel)
-	if sqlResult.Error != nil || sqlResult.RowsAffected == 0 {
+	ctx := c.Request.Context()
+	queryDB := db.DB.WithContext(ctx)
+	imageModel, found, err := lookupImageByPath(queryDB, cleanPath)
+	if err != nil || !found {
 		// 图片不存在，直接返回，交给 NoRoute 后续逻辑处理（如渲染 SPA）
 		return false
 	}
@@ -59,7 +79,7 @@ func ImageProxy(c *gin.Context) bool {
 	c.Header("X-Content-Type-Options", "nosniff")
 
 	// 获取配置信息
-	setting, setErr := settings.GetSettings()
+	setting, setErr := settings.GetSettingsContext(ctx)
 	if setErr != nil {
 		log.Printf("媒体代理获取系统配置失败: %v", setErr)
 		c.JSON(http.StatusInternalServerError, mediaError(http.StatusInternalServerError, "获取系统配置失败"))
@@ -82,7 +102,7 @@ func ImageProxy(c *gin.Context) bool {
 
 	// 获取存储配置
 	var bucket models.Buckets
-	if err := db.DB.Where("id = ?", imageModel.BucketId).First(&bucket).Error; err != nil {
+	if err := queryDB.Where("id = ?", imageModel.BucketId).First(&bucket).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			c.JSON(http.StatusNotFound, mediaError(http.StatusNotFound, "存储配置不存在"))
 			return true

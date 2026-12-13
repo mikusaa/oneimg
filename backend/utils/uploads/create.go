@@ -9,6 +9,7 @@ import (
 	"mime/multipart"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -141,7 +142,11 @@ func uploadCreated(c *gin.Context, setting *models.Settings, bucket *models.Buck
 		return nil, err
 	}
 	defer processed.Close()
-	if duplicate := findDuplicateUploadResult(c, bucket, processed.ContentHash); duplicate != nil {
+	duplicate, err := findDuplicateUploadResult(c, bucket, processed.ContentHash)
+	if err != nil {
+		return nil, err
+	}
+	if duplicate != nil {
 		return duplicate, nil
 	}
 	writer, err := newObjectWriter(setting, bucket)
@@ -192,8 +197,10 @@ func createProcessedUpload(c *gin.Context, setting *models.Settings, bucket *mod
 			if err == nil {
 				thumbnailURL, thumbnailSize = thumb, int64(len(processed.ThumbnailBytes))
 				created = append(created, interfaces.CreatedObject{Key: thumb})
-			} else {
+			} else if errors.Is(err, storageobject.ErrOutcomeUncertain) {
 				logUncertainObject(err, bucket.Id, thumb)
+			} else {
+				log.Printf("缩略图写入失败 bucket=%d key=%q: %s", bucket.Id, thumb, sanitizeUploadError(err))
 			}
 		}
 		return &interfaces.ImageUploadResult{
@@ -211,4 +218,24 @@ func logUncertainObject(err error, bucket int, key string) {
 	if errors.Is(err, storageobject.ErrOutcomeUncertain) {
 		log.Printf("写入结果不确定，未尝试删除，需核查孤儿对象 bucket=%d key=%q", bucket, key)
 	}
+}
+
+var (
+	uploadURLCredsPattern = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://[^\s@'"\)]+:[^\s@'"\)]+@[^\s'"\)]+`)
+	uploadSecretPattern   = regexp.MustCompile(`(?i)(?:enc:v1:[A-Za-z0-9+/=_-]+|oneimg_pat_[A-Za-z0-9_-]+|\bbearer\s+[A-Za-z0-9._~+/=-]+)`)
+)
+
+func sanitizeUploadError(err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := strings.Map(func(r rune) rune {
+		if r == '\r' || r == '\n' || r == '\t' {
+			return ' '
+		}
+		return r
+	}, err.Error())
+	msg = uploadURLCredsPattern.ReplaceAllString(msg, "[REDACTED_URL]")
+	msg = uploadSecretPattern.ReplaceAllString(msg, "[REDACTED]")
+	return msg
 }

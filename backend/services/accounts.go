@@ -1,6 +1,7 @@
 package services
 
 import (
+	"context"
 	"errors"
 	"os"
 	"strings"
@@ -38,6 +39,15 @@ type AccountService struct {
 }
 
 func NewAccountService(db *gorm.DB) *AccountService { return &AccountService{db: db} }
+
+func (s *AccountService) WithContext(ctx context.Context) *AccountService {
+	if s == nil {
+		return nil
+	}
+	cp := *s
+	cp.db = s.db.WithContext(ctx)
+	return &cp
+}
 
 func (s *AccountService) Get(id int) (models.User, error) {
 	var user models.User

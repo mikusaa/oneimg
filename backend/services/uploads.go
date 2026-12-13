@@ -35,7 +35,19 @@ func NewUploadService(db *gorm.DB) *UploadService {
 	return &UploadService{db: db, storageUploader: uploads.GetStorageUploader, deleteUploaded: deleteStoredImage}
 }
 
+func (s *UploadService) WithContext(ctx context.Context) *UploadService {
+	if s == nil {
+		return nil
+	}
+	cp := *s
+	cp.db = s.db.WithContext(ctx)
+	return &cp
+}
+
 func (s *UploadService) UploadBatch(c *gin.Context, user models.User, files []*multipart.FileHeader, bucketID int, tagIDs []int) ([]UploadFileResult, error) {
+	if c != nil && c.Request != nil {
+		s = s.WithContext(c.Request.Context())
+	}
 	storageTopology.RLock()
 	defer storageTopology.RUnlock()
 	var setting models.Settings

@@ -1,6 +1,9 @@
 package services
 
 import (
+	"context"
+	"fmt"
+	"strings"
 	"time"
 
 	"oneimg/backend/models"
@@ -49,7 +52,45 @@ type DashboardStats struct {
 	SizeDistribution  []SizeStat
 }
 
+type dashboardAggregate struct {
+	TotalImages       int64 `gorm:"column:total_images"`
+	TotalVideos       int64 `gorm:"column:total_videos"`
+	TotalSize         int64 `gorm:"column:total_size"`
+	VideoSize         int64 `gorm:"column:video_size"`
+	TodayUploads      int64 `gorm:"column:today_uploads"`
+	TodayVideoUploads int64 `gorm:"column:today_video_uploads"`
+	MonthUploads      int64 `gorm:"column:month_uploads"`
+	MonthVideoUploads int64 `gorm:"column:month_video_uploads"`
+	Size0             int64 `gorm:"column:size_0"`
+	Size1             int64 `gorm:"column:size_1"`
+	Size2             int64 `gorm:"column:size_2"`
+	Size3             int64 `gorm:"column:size_3"`
+	Size4             int64 `gorm:"column:size_4"`
+	Size5             int64 `gorm:"column:size_5"`
+}
+
+type trendBucket struct {
+	start time.Time
+	end   time.Time
+	label string
+}
+
+type trendRow struct {
+	BucketIdx int   `gorm:"column:bucket_idx"`
+	Total     int64 `gorm:"column:total"`
+	Videos    int64 `gorm:"column:videos"`
+}
+
 func NewStatsService(db *gorm.DB) *StatsService { return &StatsService{db: db, now: time.Now} }
+
+func (s *StatsService) WithContext(ctx context.Context) *StatsService {
+	if s == nil {
+		return nil
+	}
+	cp := *s
+	cp.db = s.db.WithContext(ctx)
+	return &cp
+}
 
 func (s *StatsService) imageScope(user models.User) *gorm.DB {
 	query := s.db.Model(&models.Image{})
@@ -62,43 +103,77 @@ func (s *StatsService) imageScope(user models.User) *gorm.DB {
 func (s *StatsService) Dashboard(user models.User) (DashboardStats, error) {
 	var result DashboardStats
 	var err error
-	// GORM chain values retain clauses after use, so each aggregate starts from a fresh scope.
-	if err := s.imageScope(user).Where("NOT (" + models.VideoSQL + ")").Count(&result.TotalImages).Error; err != nil {
-		return result, err
-	}
-	if err := s.imageScope(user).Select("COALESCE(SUM(file_size), 0)").Scan(&result.TotalSize).Error; err != nil {
-		return result, err
-	}
-	if err := s.imageScope(user).Where(models.VideoSQL).Count(&result.TotalVideos).Error; err != nil {
-		return result, err
-	}
-	if err := s.imageScope(user).Where(models.VideoSQL).Select("COALESCE(SUM(file_size), 0)").Scan(&result.VideoSize).Error; err != nil {
-		return result, err
-	}
-	result.ImageSize = result.TotalSize - result.VideoSize
 	now := s.now()
 	today := localDay(now)
-	result.TodayUploads, err = countBetween(s.imageScope(user), today, today.AddDate(0, 0, 1))
-	if err != nil {
-		return result, err
-	}
 	month := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location())
-	result.MonthUploads, err = countBetween(s.imageScope(user), month, month.AddDate(0, 1, 0))
-	if err != nil {
+
+	todayClause, todayArgs := timeRangeClause(s.db, today, today.AddDate(0, 0, 1))
+	monthClause, monthArgs := timeRangeClause(s.db, month, month.AddDate(0, 1, 0))
+
+	sizeRanges := []struct {
+		name     string
+		min, max int64
+	}{
+		{"< 100KB", 0, 100 * 1024},
+		{"100KB - 500KB", 100 * 1024, 500 * 1024},
+		{"500KB - 1MB", 500 * 1024, 1024 * 1024},
+		{"1MB - 5MB", 1024 * 1024, 5 * 1024 * 1024},
+		{"5MB - 10MB", 5 * 1024 * 1024, 10 * 1024 * 1024},
+		{">= 10MB", 10 * 1024 * 1024, 0},
+	}
+
+	videoExpr := "(" + models.VideoSQL + ")"
+	selectParts := []string{
+		"COALESCE(SUM(CASE WHEN NOT " + videoExpr + " THEN 1 ELSE 0 END), 0) AS total_images",
+		"COALESCE(SUM(CASE WHEN " + videoExpr + " THEN 1 ELSE 0 END), 0) AS total_videos",
+		"COALESCE(SUM(file_size), 0) AS total_size",
+		"COALESCE(SUM(CASE WHEN " + videoExpr + " THEN file_size ELSE 0 END), 0) AS video_size",
+		"COALESCE(SUM(CASE WHEN " + todayClause + " THEN 1 ELSE 0 END), 0) AS today_uploads",
+		"COALESCE(SUM(CASE WHEN " + videoExpr + " AND " + todayClause + " THEN 1 ELSE 0 END), 0) AS today_video_uploads",
+		"COALESCE(SUM(CASE WHEN " + monthClause + " THEN 1 ELSE 0 END), 0) AS month_uploads",
+		"COALESCE(SUM(CASE WHEN " + videoExpr + " AND " + monthClause + " THEN 1 ELSE 0 END), 0) AS month_video_uploads",
+	}
+	selectArgs := make([]any, 0, len(todayArgs)*2+len(monthArgs)*2+len(sizeRanges)*2)
+	selectArgs = append(selectArgs, todayArgs...)
+	selectArgs = append(selectArgs, todayArgs...)
+	selectArgs = append(selectArgs, monthArgs...)
+	selectArgs = append(selectArgs, monthArgs...)
+
+	for i, item := range sizeRanges {
+		if item.max > 0 {
+			selectParts = append(selectParts, fmt.Sprintf("COALESCE(SUM(CASE WHEN file_size >= ? AND file_size < ? THEN 1 ELSE 0 END), 0) AS size_%d", i))
+			selectArgs = append(selectArgs, item.min, item.max)
+		} else {
+			selectParts = append(selectParts, fmt.Sprintf("COALESCE(SUM(CASE WHEN file_size >= ? THEN 1 ELSE 0 END), 0) AS size_%d", i))
+			selectArgs = append(selectArgs, item.min)
+		}
+	}
+
+	var agg dashboardAggregate
+	if err := s.imageScope(user).Select(strings.Join(selectParts, ", "), selectArgs...).Scan(&agg).Error; err != nil {
 		return result, err
 	}
-	result.TodayVideoUploads, err = countBetween(s.imageScope(user).Where(models.VideoSQL), today, today.AddDate(0, 0, 1))
-	if err != nil {
-		return result, err
+
+	result.TotalImages = agg.TotalImages
+	result.TotalVideos = agg.TotalVideos
+	result.TotalSize = agg.TotalSize
+	result.VideoSize = agg.VideoSize
+	result.ImageSize = agg.TotalSize - agg.VideoSize
+	result.TodayUploads = agg.TodayUploads
+	result.TodayVideoUploads = agg.TodayVideoUploads
+	result.TodayImageUploads = agg.TodayUploads - agg.TodayVideoUploads
+	result.MonthUploads = agg.MonthUploads
+	result.MonthVideoUploads = agg.MonthVideoUploads
+	result.MonthImageUploads = agg.MonthUploads - agg.MonthVideoUploads
+
+	sizeCounts := [6]int64{agg.Size0, agg.Size1, agg.Size2, agg.Size3, agg.Size4, agg.Size5}
+	result.SizeDistribution = make([]SizeStat, len(sizeRanges))
+	for i, item := range sizeRanges {
+		result.SizeDistribution[i] = SizeStat{Range: item.name, Count: sizeCounts[i]}
 	}
-	result.TodayImageUploads = result.TodayUploads - result.TodayVideoUploads
-	result.MonthVideoUploads, err = countBetween(s.imageScope(user).Where(models.VideoSQL), month, month.AddDate(0, 1, 0))
-	if err != nil {
-		return result, err
-	}
-	result.MonthImageUploads = result.MonthUploads - result.MonthVideoUploads
+
 	var recent []models.Image
-	if err := s.imageScope(user).Order("created_at DESC").Limit(10).Find(&recent).Error; err != nil {
+	if err := s.imageScope(user).Order("created_at DESC NULLS LAST, id DESC").Limit(10).Find(&recent).Error; err != nil {
 		return result, err
 	}
 	result.RecentImages, err = s.Images().attachMetadata(recent)
@@ -112,25 +187,6 @@ func (s *StatsService) Dashboard(user models.User) (DashboardStats, error) {
 	if err := s.imageScope(user).Select("mime_type format, COUNT(*) count, COALESCE(SUM(file_size), 0) size").Group("mime_type").Scan(&result.FormatStats).Error; err != nil {
 		return result, err
 	}
-	ranges := []struct {
-		name     string
-		min, max int64
-	}{
-		{"< 100KB", 0, 100 * 1024}, {"100KB - 500KB", 100 * 1024, 500 * 1024},
-		{"500KB - 1MB", 500 * 1024, 1024 * 1024}, {"1MB - 5MB", 1024 * 1024, 5 * 1024 * 1024},
-		{"5MB - 10MB", 5 * 1024 * 1024, 10 * 1024 * 1024}, {">= 10MB", 10 * 1024 * 1024, 0},
-	}
-	for _, item := range ranges {
-		var count int64
-		query := s.imageScope(user).Where("file_size >= ?", item.min)
-		if item.max > 0 {
-			query = query.Where("file_size < ?", item.max)
-		}
-		if err := query.Count(&count).Error; err != nil {
-			return result, err
-		}
-		result.SizeDistribution = append(result.SizeDistribution, SizeStat{Range: item.name, Count: count})
-	}
 	return result, nil
 }
 
@@ -143,6 +199,10 @@ func (s *StatsService) ImageTrend(user models.User, period string) ([]TrendPoint
 }
 
 func trend(scope *gorm.DB, now time.Time, period string, count int) ([]TrendPoint, error) {
+	if count <= 0 {
+		return []TrendPoint{}, nil
+	}
+	buckets := make([]trendBucket, 0, count)
 	result := make([]TrendPoint, 0, count)
 	for i := count - 1; i >= 0; i-- {
 		var start, end time.Time
@@ -168,15 +228,41 @@ func trend(scope *gorm.DB, now time.Time, period string, count int) ([]TrendPoin
 			end = start.AddDate(0, 0, 1)
 			label = start.Format("2006-01-02")
 		}
-		total, err := countBetween(scope, start, end)
-		if err != nil {
-			return nil, err
+		buckets = append(buckets, trendBucket{start: start, end: end, label: label})
+		result = append(result, TrendPoint{Date: label})
+	}
+
+	var caseSQL strings.Builder
+	caseArgs := make([]any, 0, len(buckets))
+	caseSQL.WriteString("CASE")
+	for idx, bucket := range buckets {
+		clause, arg := timeBeforeClause(scope, bucket.end)
+		fmt.Fprintf(&caseSQL, " WHEN %s THEN %d", clause, idx)
+		caseArgs = append(caseArgs, arg)
+	}
+	caseSQL.WriteString(" ELSE -1 END")
+
+	rangeClause, rangeArgs := timeRangeClause(scope, buckets[0].start, buckets[len(buckets)-1].end)
+	selectSQL := fmt.Sprintf(
+		"%s AS bucket_idx, COUNT(*) AS total, COALESCE(SUM(CASE WHEN (%s) THEN 1 ELSE 0 END), 0) AS videos",
+		caseSQL.String(),
+		models.VideoSQL,
+	)
+
+	var rows []trendRow
+	if err := scope.Session(&gorm.Session{}).
+		Select(selectSQL, caseArgs...).
+		Where(rangeClause, rangeArgs...).
+		Group("bucket_idx").
+		Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		if row.BucketIdx >= 0 && row.BucketIdx < len(result) {
+			result[row.BucketIdx].Count = row.Total
+			result[row.BucketIdx].VideoCount = row.Videos
+			result[row.BucketIdx].ImageCount = row.Total - row.Videos
 		}
-		videos, err := countBetween(scope.Session(&gorm.Session{}).Where(models.VideoSQL), start, end)
-		if err != nil {
-			return nil, err
-		}
-		result = append(result, TrendPoint{Date: label, Count: total, VideoCount: videos, ImageCount: total - videos})
 	}
 	return result, nil
 }
@@ -185,14 +271,24 @@ func localDay(value time.Time) time.Time {
 	return time.Date(value.Year(), value.Month(), value.Day(), 0, 0, 0, 0, value.Location())
 }
 
+func timeRangeClause(db *gorm.DB, start, end time.Time) (string, []any) {
+	if db.Dialector.Name() == "sqlite" {
+		return "julianday(created_at) >= julianday(?) AND julianday(created_at) < julianday(?)",
+			[]any{start.UTC().Format(time.RFC3339Nano), end.UTC().Format(time.RFC3339Nano)}
+	}
+	return "created_at >= ? AND created_at < ?", []any{start.UTC(), end.UTC()}
+}
+
+func timeBeforeClause(db *gorm.DB, end time.Time) (string, any) {
+	if db.Dialector.Name() == "sqlite" {
+		return "julianday(created_at) < julianday(?)", end.UTC().Format(time.RFC3339Nano)
+	}
+	return "created_at < ?", end.UTC()
+}
+
 func countBetween(scope *gorm.DB, start, end time.Time) (int64, error) {
 	var count int64
-	query := scope.Session(&gorm.Session{})
-	if scope.Dialector.Name() == "sqlite" {
-		query = query.Where("julianday(created_at) >= julianday(?) AND julianday(created_at) < julianday(?)", start.UTC().Format(time.RFC3339Nano), end.UTC().Format(time.RFC3339Nano))
-	} else {
-		query = query.Where("created_at >= ? AND created_at < ?", start.UTC(), end.UTC())
-	}
-	err := query.Count(&count).Error
+	clause, args := timeRangeClause(scope, start, end)
+	err := scope.Session(&gorm.Session{}).Where(clause, args...).Count(&count).Error
 	return count, err
 }

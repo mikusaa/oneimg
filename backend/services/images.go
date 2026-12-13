@@ -49,6 +49,15 @@ type ImageRecord struct {
 
 func NewImageService(db *gorm.DB) *ImageService { return &ImageService{db: db} }
 
+func (s *ImageService) WithContext(ctx context.Context) *ImageService {
+	if s == nil {
+		return nil
+	}
+	cp := *s
+	cp.db = s.db.WithContext(ctx)
+	return &cp
+}
+
 func (s *ImageService) List(input ImageListQuery) ([]ImageRecord, int64, error) {
 	sortFields := map[string]string{"created_at": "images.created_at", "file_size": "images.file_size", "filename": "images.file_name", "id": "images.id"}
 	if input.Sort == "" {
@@ -171,6 +180,9 @@ func (s *ImageService) GetMany(ids []int) ([]models.Image, error) {
 }
 
 func (s *ImageService) attachMetadata(images []models.Image) ([]ImageRecord, error) {
+	if len(images) == 0 {
+		return []ImageRecord{}, nil
+	}
 	ids := make([]int, 0, len(images))
 	userIDs := make([]int, 0, len(images))
 	bucketIDs := make([]int, 0, len(images))
@@ -248,6 +260,7 @@ func CanAccessImage(user models.User, image models.Image, permission string) boo
 }
 
 func (s *ImageService) Delete(ctx context.Context, id int) error {
+	s = s.WithContext(ctx)
 	storageTopology.RLock()
 	defer storageTopology.RUnlock()
 	var image models.Image

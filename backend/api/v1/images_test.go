@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"oneimg/backend/config"
+	"oneimg/backend/database"
 	"oneimg/backend/models"
 	"oneimg/backend/services"
 	"oneimg/backend/utils/images"
@@ -65,6 +66,9 @@ func setupTestServer(t *testing.T, bucketCapacity uint64) (*Server, models.User)
 	images.InitImageService()
 
 	db := testdb.New(t)
+	origDB := database.GetDB()
+	database.SetDB(db)
+	t.Cleanup(func() { database.SetDB(origDB) })
 	cfg := &config.Config{
 		SqlitePath:    filepath.Join(t.TempDir(), "test.db"),
 		SessionSecret: "test-session",
