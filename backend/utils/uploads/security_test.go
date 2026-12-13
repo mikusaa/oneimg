@@ -244,9 +244,12 @@ func TestSlowStorageWriteDoesNotHoldProcessingSlotAndCleansSpool(t *testing.T) {
 			c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
 			errCh := make(chan error, 1)
 			go func() {
-				defer prepared.Close()
-				_, err := createProcessedUpload(c, setting, &models.Buckets{Id: 2, Type: "s3"}, header, prepared, writer)
-				errCh <- err
+				var err error
+				defer func() {
+					prepared.Close()
+					errCh <- err
+				}()
+				_, err = createProcessedUpload(c, setting, &models.Buckets{Id: 2, Type: "s3"}, header, prepared, writer)
 			}()
 
 			<-entered
