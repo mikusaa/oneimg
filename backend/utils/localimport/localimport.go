@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -14,7 +15,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -131,6 +131,17 @@ func (i *Importer) Run() (Summary, error) {
 		return summary, fmt.Errorf("database is nil")
 	}
 
+	var bucket models.Buckets
+	if err := i.db.First(&bucket, i.options.BucketID).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return summary, fmt.Errorf("storage bucket %d does not exist", i.options.BucketID)
+		}
+		return summary, fmt.Errorf("load storage bucket %d failed (%s)", i.options.BucketID, database.ErrorCode(err))
+	}
+	if bucket.Type != "default" {
+		return summary, fmt.Errorf("storage bucket %d has type %q; import-local only supports default local storage", i.options.BucketID, bucket.Type)
+	}
+
 	root, err := filepath.Abs(i.options.Root)
 	if err != nil {
 		return summary, fmt.Errorf("resolve root: %w", err)
@@ -148,6 +159,12 @@ func (i *Importer) Run() (Summary, error) {
 			if path == root {
 				return walkErr
 			}
+			return nil
+		}
+
+		if entry.Type()&fs.ModeSymlink != 0 {
+			summary.SkippedIgnored++
+			i.options.Logger.Printf("跳过符号链接 %s", path)
 			return nil
 		}
 
@@ -198,7 +215,7 @@ func (i *Importer) importFile(root, path string, summary *Summary) error {
 	}
 
 	var existing models.Image
-	result := i.db.Where("url = ?", imageURL).Limit(1).Find(&existing)
+	result := i.db.Where("url = ? AND bucket_id = ?", imageURL, i.options.BucketID).Limit(1).Find(&existing)
 	if result.Error != nil && result.Error != gorm.ErrRecordNotFound {
 		return fmt.Errorf("check existing image failed (%s)", database.ErrorCode(result.Error))
 	}
@@ -243,7 +260,7 @@ func (i *Importer) importFile(root, path string, summary *Summary) error {
 	if err != nil {
 		return err
 	}
-	if !slices.Contains(strings.Split(setting.AllowedTypes, ","), info.MimeType) {
+	if !isAllowedImageMimeType(setting.AllowedTypes, info.MimeType) {
 		return images.ErrUnsupportedFormat
 	}
 	mimeType = info.MimeType
@@ -481,6 +498,22 @@ func isSupportedImageFile(path string) bool {
 	default:
 		return false
 	}
+}
+
+func isAllowedImageMimeType(allowedTypes, mimeType string) bool {
+	if strings.TrimSpace(allowedTypes) == "" {
+		return true
+	}
+	target := strings.ToLower(strings.TrimSpace(mimeType))
+	if target == "" {
+		return false
+	}
+	for _, token := range strings.Split(allowedTypes, ",") {
+		if strings.ToLower(strings.TrimSpace(token)) == target {
+			return true
+		}
+	}
+	return false
 }
 
 func isThumbnailURL(url string) bool {

@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"errors"
+	"net/url"
 	"strings"
 
 	"oneimg/backend/models"
@@ -200,7 +201,11 @@ func (s *SettingsService) Update(input SettingsPatch) (models.Settings, error) {
 			put("public_security", strings.TrimSpace(*input.PublicSecurity))
 		}
 		if input.SEOIcon != nil {
-			put("seo_icon", strings.TrimSpace(*input.SEOIcon))
+			value, err := validateSEOIconURL(*input.SEOIcon)
+			if err != nil {
+				return err
+			}
+			put("seo_icon", value)
 		}
 		if len(updates) == 0 {
 			return ErrSettingsValidation
@@ -211,4 +216,37 @@ func (s *SettingsService) Update(input SettingsPatch) (models.Settings, error) {
 		return tx.First(&result, result.ID).Error
 	})
 	return result, err
+}
+
+func validateSEOIconURL(raw string) (string, error) {
+	value := strings.TrimSpace(raw)
+	if value == "" {
+		return "", nil
+	}
+	for _, r := range value {
+		if r <= 0x1f || r == 0x7f || r == '\\' {
+			return "", fieldError("seo_icon", "站点图标地址包含非法字符")
+		}
+	}
+	if strings.HasPrefix(value, "/") {
+		if strings.HasPrefix(value, "//") {
+			return "", fieldError("seo_icon", "站点图标地址仅支持站内相对路径或 http/https 链接")
+		}
+		if _, err := url.Parse(value); err != nil {
+			return "", fieldError("seo_icon", "站点图标地址格式无效")
+		}
+		return value, nil
+	}
+	parsed, err := url.Parse(value)
+	if err != nil {
+		return "", fieldError("seo_icon", "站点图标地址格式无效")
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", fieldError("seo_icon", "站点图标地址仅支持站内相对路径或 http/https 链接")
+	}
+	if parsed.Hostname() == "" || parsed.User != nil {
+		return "", fieldError("seo_icon", "站点图标地址格式无效")
+	}
+	return value, nil
 }

@@ -84,6 +84,11 @@ func TestObjectDirKeepsLocalUploadsUnderUploadsAndDropsDotSegments(t *testing.T)
 		{"", "r2", ""},
 		{"/uploads/../../2026", "ftp", "uploads/2026"},
 		{"/./a/../b", "webdav", "a/b"},
+		{"uploads//2026///{month}", "default", "uploads/2026/{month}"},
+		{"/uploads//2026///08/", "default", "uploads/2026/08"},
+		{"///", "default", "uploads"},
+		{"img//2026///08", "s3", "img/2026/08"},
+		{"///", "r2", ""},
 	}
 	for _, tt := range tests {
 		if got := objectDir(tt.dir, tt.storage); got != tt.want {
