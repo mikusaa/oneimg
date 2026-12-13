@@ -171,6 +171,9 @@ func (s *ImageService) GetMany(ids []int) ([]models.Image, error) {
 }
 
 func (s *ImageService) attachMetadata(images []models.Image) ([]ImageRecord, error) {
+	if len(images) == 0 {
+		return []ImageRecord{}, nil
+	}
 	ids := make([]int, 0, len(images))
 	userIDs := make([]int, 0, len(images))
 	bucketIDs := make([]int, 0, len(images))
