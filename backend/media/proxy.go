@@ -2,14 +2,15 @@ package media
 
 import (
 	"errors"
-	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"oneimg/backend/config"
 	"oneimg/backend/database"
 	"oneimg/backend/models"
 	"oneimg/backend/utils/ftp"
@@ -55,10 +56,13 @@ func ImageProxy(c *gin.Context) bool {
 		return false
 	}
 
+	c.Header("X-Content-Type-Options", "nosniff")
+
 	// 获取配置信息
 	setting, setErr := settings.GetSettings()
 	if setErr != nil {
-		c.JSON(http.StatusInternalServerError, mediaError(500, fmt.Sprintf("获取系统配置失败: %v", setErr)))
+		log.Printf("媒体代理获取系统配置失败: %v", setErr)
+		c.JSON(http.StatusInternalServerError, mediaError(http.StatusInternalServerError, "获取系统配置失败"))
 		return true
 	}
 
@@ -66,7 +70,7 @@ func ImageProxy(c *gin.Context) bool {
 	if setting.RefererWhiteEnable && setting.RefererWhiteList != "" {
 		// 校验Referer白名单
 		if !checkReferer(c.Request.Referer(), setting.RefererWhiteList, GetSelfDomain(c)) {
-			c.JSON(http.StatusForbidden, mediaError(403, "来源非法"))
+			c.JSON(http.StatusForbidden, mediaError(http.StatusForbidden, "来源非法"))
 			return true
 		}
 	}
@@ -80,10 +84,11 @@ func ImageProxy(c *gin.Context) bool {
 	var bucket models.Buckets
 	if err := db.DB.Where("id = ?", imageModel.BucketId).First(&bucket).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			c.JSON(http.StatusForbidden, mediaError(400, "存储配置不存在"))
+			c.JSON(http.StatusNotFound, mediaError(http.StatusNotFound, "存储配置不存在"))
 			return true
 		}
-		c.JSON(http.StatusForbidden, mediaError(400, "存储配置查询失败"))
+		log.Printf("媒体代理查询存储配置失败: %v", err)
+		c.JSON(http.StatusInternalServerError, mediaError(http.StatusInternalServerError, "存储配置查询失败"))
 		return true
 	}
 
@@ -97,8 +102,10 @@ func ImageProxy(c *gin.Context) bool {
 	} else {
 		imageUrl = imageModel.Url
 	}
-	// Preserve protective headers even when the backend returns a cache/error status.
-	mediaHeaders(c, mimeType, imageModel.Storage)
+	if isSVGMedia(c, mimeType) {
+		// Preserve SVG protective headers even when the backend returns a cache/error status.
+		mediaHeaders(c, mimeType, imageModel.Storage)
+	}
 
 	switch imageModel.Storage {
 	case "default":
@@ -110,7 +117,8 @@ func ImageProxy(c *gin.Context) bool {
 		// 初始化S3客户端
 		s3Client, err := s3.NewS3Client(setting, bucket)
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, mediaError(500, fmt.Sprintf("R2客户端初始化失败: %v", err)))
+			log.Printf("媒体代理 R2 客户端初始化失败: %v", err)
+			c.JSON(http.StatusInternalServerError, mediaError(http.StatusInternalServerError, "R2 客户端初始化失败"))
 			return true
 		}
 		proxyR2File(c, imageUrl, mimeType, imageModel.FileSize, bucket, s3Client)
@@ -119,7 +127,8 @@ func ImageProxy(c *gin.Context) bool {
 		// 初始化S3客户端
 		s3Client, err := s3.NewS3Client(setting, bucket)
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, mediaError(500, fmt.Sprintf("S3客户端初始化失败: %v", err)))
+			log.Printf("媒体代理 S3 客户端初始化失败: %v", err)
+			c.JSON(http.StatusInternalServerError, mediaError(http.StatusInternalServerError, "S3 客户端初始化失败"))
 			return true
 		}
 		// 代理S3/R2文件
@@ -129,7 +138,7 @@ func ImageProxy(c *gin.Context) bool {
 		proxyFTPFile(c, imageUrl, mimeType, bucket)
 
 	default:
-		c.JSON(http.StatusUnprocessableEntity, mediaError(422, fmt.Sprintf("不支持的存储类型: %s", imageModel.Storage)))
+		c.JSON(http.StatusUnprocessableEntity, mediaError(http.StatusUnprocessableEntity, "不支持的存储类型"))
 	}
 
 	return true
@@ -138,7 +147,7 @@ func ImageProxy(c *gin.Context) bool {
 // proxyLocalFile 本地文件代理
 func proxyLocalFile(c *gin.Context, realPath string, mimeType string) {
 	mediaHeaders(c, mimeType, "default")
-	if c.Request.Method == http.MethodHead || strings.Contains(c.GetHeader("Range"), ",") {
+	if c.Request.Method == http.MethodHead || (c.GetHeader("Range") != "" && requestedRange(c) == "") {
 		c.Request.Header.Del("Range")
 	}
 	fullPath := localProxyPath(realPath)
@@ -146,17 +155,27 @@ func proxyLocalFile(c *gin.Context, realPath string, mimeType string) {
 	fullPath = strings.TrimPrefix(fullPath, "/")
 	fullPath = strings.TrimPrefix(fullPath, "\\")
 
-	fileInfo, err := os.Stat(fullPath)
+	file, err := os.Open(fullPath)
 	if os.IsNotExist(err) {
-		c.JSON(http.StatusNotFound, mediaError(404, "文件不存在"))
+		c.JSON(http.StatusNotFound, mediaError(http.StatusNotFound, "文件不存在"))
+		return
+	} else if os.IsPermission(err) {
+		c.JSON(http.StatusForbidden, mediaError(http.StatusForbidden, "文件不可访问"))
 		return
 	} else if err != nil {
-		c.JSON(http.StatusInternalServerError, mediaError(500, "文件状态验证失败"))
+		c.JSON(http.StatusInternalServerError, mediaError(http.StatusInternalServerError, "文件状态验证失败"))
+		return
+	}
+	defer file.Close()
+
+	fileInfo, err := file.Stat()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, mediaError(http.StatusInternalServerError, "文件状态验证失败"))
 		return
 	}
 
 	if fileInfo.IsDir() {
-		c.JSON(http.StatusForbidden, mediaError(403, "文件不可访问"))
+		c.JSON(http.StatusForbidden, mediaError(http.StatusForbidden, "文件不可访问"))
 		return
 	}
 
@@ -164,8 +183,9 @@ func proxyLocalFile(c *gin.Context, realPath string, mimeType string) {
 		rangeError(c, fileInfo.Size())
 		return
 	}
+	setPublicMediaCache(c, mimeType)
 	// 流式传输
-	c.File(fullPath)
+	http.ServeContent(c.Writer, c.Request, fileInfo.Name(), fileInfo.ModTime(), file)
 }
 
 func localProxyPath(realPath string) string {
@@ -204,7 +224,7 @@ func checkReferer(referer string, whiteList string, selfDomain string) bool {
 
 	domainSet := make(map[string]bool)
 	for _, d := range whiteListDomains {
-		domain := strings.TrimSpace(d)
+		domain := strings.ToLower(strings.TrimSpace(d))
 		if domain != "" {
 			domainSet[domain] = true
 		}
@@ -223,7 +243,9 @@ func checkReferer(referer string, whiteList string, selfDomain string) bool {
 }
 
 func extractDomainFromReferer(referer string) (string, error) {
-	if !strings.HasPrefix(referer, "http") {
+	referer = strings.TrimSpace(referer)
+	lower := strings.ToLower(referer)
+	if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") {
 		referer = "http://" + referer
 	}
 
@@ -233,17 +255,36 @@ func extractDomainFromReferer(referer string) (string, error) {
 		return "", err
 	}
 
-	host := parsedURL.Hostname()
+	host := strings.ToLower(parsedURL.Hostname())
+	if host == "" {
+		return "", errors.New("empty referer host")
+	}
 
-	return strings.ToLower(host), nil
+	return host, nil
 }
 
 // 辅助函数，获取本站域名
 func GetSelfDomain(c *gin.Context) string {
-	host := c.GetHeader("X-Forwarded-Host")
-	if host == "" {
-		host = c.Request.Host
+	if config.App != nil {
+		if appURL := strings.TrimSpace(config.App.AppURL); appURL != "" {
+			if parsed, err := url.Parse(appURL); err == nil && parsed.Hostname() != "" {
+				return strings.ToLower(parsed.Hostname())
+			}
+		}
 	}
-	domain := strings.Split(host, ":")[0]
-	return strings.ToLower(domain)
+	if c == nil || c.Request == nil {
+		return ""
+	}
+	return extractHostFromHostPort(c.Request.Host)
+}
+
+func extractHostFromHostPort(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if host, _, err := net.SplitHostPort(raw); err == nil {
+		return strings.ToLower(strings.TrimSpace(host))
+	}
+	return strings.ToLower(strings.TrimSuffix(strings.TrimPrefix(raw, "["), "]"))
 }

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"oneimg/backend/middlewares"
 	"oneimg/backend/models"
 	"oneimg/backend/services"
 
@@ -225,11 +226,13 @@ func (s *Server) updateMe(c *gin.Context) {
 
 func (s *Server) saveSession(c *gin.Context, user *models.User) error {
 	session := sessions.Default(c)
+	session.Clear()
 	session.Set("user_id", user.ID)
 	session.Set("user_role", user.Role)
 	session.Set("username", user.Username)
 	session.Set("logged_in", true)
 	session.Set("auth_version", user.AuthVersion)
+	middlewares.RegenerateSession(session)
 	session.Options(sessions.Options{MaxAge: 24 * 60 * 60, HttpOnly: true,
 		Secure:   strings.HasPrefix(strings.ToLower(s.services.Config.AppURL), "https://"),
 		SameSite: http.SameSiteStrictMode, Path: "/"})

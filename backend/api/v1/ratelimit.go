@@ -2,8 +2,10 @@ package v1
 
 import (
 	"net/http"
+	"net/netip"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -19,16 +21,20 @@ type rateLimiter struct {
 	*rateState
 }
 
-type rateState struct {
-	mu          sync.Mutex
+type rateTable struct {
 	windows     map[string]rateWindow
 	lastCleanup time.Time
+}
+
+type rateState struct {
+	mu       sync.Mutex
+	policies map[string]*rateTable
 }
 
 const maxRateWindows = 10000
 
 func newRateLimiter() *rateLimiter {
-	state := &rateState{windows: make(map[string]rateWindow)}
+	state := &rateState{policies: make(map[string]*rateTable)}
 	l := &rateLimiter{state}
 	stop := make(chan struct{})
 	runtime.AddCleanup(l, func(stop chan struct{}) { close(stop) }, stop)
@@ -44,7 +50,7 @@ func sweepRateWindows(state *rateState, stop <-chan struct{}) {
 		select {
 		case now := <-ticker.C:
 			state.mu.Lock()
-			state.cleanup(now)
+			state.cleanupAll(now)
 			state.mu.Unlock()
 		case <-stop:
 			return
@@ -52,40 +58,75 @@ func sweepRateWindows(state *rateState, stop <-chan struct{}) {
 	}
 }
 
-func (state *rateState) cleanup(now time.Time) {
-	for identity, window := range state.windows {
-		if !window.Reset.After(now) {
-			delete(state.windows, identity)
-		}
+func (state *rateState) tableLocked(policy string) *rateTable {
+	table, exists := state.policies[policy]
+	if !exists {
+		table = &rateTable{windows: make(map[string]rateWindow)}
+		state.policies[policy] = table
 	}
-	state.lastCleanup = now
+	return table
 }
 
-func (l *rateLimiter) allow(key string, limit int, duration time.Duration) (bool, time.Duration) {
+func (table *rateTable) cleanup(now time.Time) {
+	for identity, window := range table.windows {
+		if !window.Reset.After(now) {
+			delete(table.windows, identity)
+		}
+	}
+	table.lastCleanup = now
+}
+
+func (state *rateState) cleanupAll(now time.Time) {
+	for _, table := range state.policies {
+		table.cleanup(now)
+	}
+}
+
+func (l *rateLimiter) allow(policy, identity string, limit int, duration time.Duration) (bool, time.Duration) {
 	now := time.Now()
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if now.Sub(l.lastCleanup) >= time.Minute || len(l.windows) >= maxRateWindows {
-		l.cleanup(now)
+	table := l.tableLocked(policy)
+	if now.Sub(table.lastCleanup) >= time.Minute || len(table.windows) >= maxRateWindows {
+		table.cleanup(now)
 	}
-	window, exists := l.windows[key]
-	if !exists && len(l.windows) >= maxRateWindows {
+	window, exists := table.windows[identity]
+	if !exists && len(table.windows) >= maxRateWindows {
 		return false, time.Minute
 	}
 	if !exists || !window.Reset.After(now) {
-		l.windows[key] = rateWindow{Count: 1, Reset: now.Add(duration)}
+		table.windows[identity] = rateWindow{Count: 1, Reset: now.Add(duration)}
 		return true, duration
 	}
 	if window.Count >= limit {
 		return false, time.Until(window.Reset)
 	}
 	window.Count++
-	l.windows[key] = window
+	table.windows[identity] = window
 	return true, time.Until(window.Reset)
 }
 
+func normalizeRateLimitIP(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	addr, err := netip.ParseAddr(trimmed)
+	if err != nil {
+		return trimmed
+	}
+	addr = addr.WithZone("").Unmap()
+	if addr.Is4() {
+		return addr.String()
+	}
+	prefix, err := addr.Prefix(56)
+	if err != nil {
+		return addr.String()
+	}
+	return prefix.Masked().String()
+}
+
 func (s *Server) limitByIP(name string, limit int, duration time.Duration) gin.HandlerFunc {
-	return func(c *gin.Context) { s.enforceRateLimit(c, name+":"+c.ClientIP(), limit, duration) }
+	return func(c *gin.Context) {
+		s.enforceRateLimit(c, name, normalizeRateLimitIP(c.ClientIP()), limit, duration)
+	}
 }
 
 func (s *Server) limitByPrincipal(name string, limit int, duration time.Duration) gin.HandlerFunc {
@@ -95,11 +136,11 @@ func (s *Server) limitByPrincipal(name string, limit int, duration time.Duration
 			c.Next()
 			return
 		}
-		key := name + ":user:" + itoa(principal.User.ID)
+		identity := "user:" + itoa(principal.User.ID)
 		if principal.IsToken() && principal.Token != nil {
-			key = name + ":token:" + strconv.FormatUint(uint64(principal.Token.ID), 10)
+			identity = "token:" + strconv.FormatUint(uint64(principal.Token.ID), 10)
 		}
-		s.enforceRateLimit(c, key, limit, duration)
+		s.enforceRateLimit(c, name, identity, limit, duration)
 	}
 }
 
@@ -109,12 +150,12 @@ func (s *Server) limitBearer(c *gin.Context) {
 		c.Next()
 		return
 	}
-	key := "bearer:" + strconv.FormatUint(uint64(principal.Token.ID), 10)
-	s.enforceRateLimit(c, key, 300, time.Minute)
+	identity := strconv.FormatUint(uint64(principal.Token.ID), 10)
+	s.enforceRateLimit(c, "bearer", identity, 300, time.Minute)
 }
 
-func (s *Server) enforceRateLimit(c *gin.Context, key string, limit int, duration time.Duration) {
-	allowed, retry := s.limiter.allow(key, limit, duration)
+func (s *Server) enforceRateLimit(c *gin.Context, policy, identity string, limit int, duration time.Duration) {
+	allowed, retry := s.limiter.allow(policy, identity, limit, duration)
 	if !allowed {
 		seconds := int(retry.Seconds()) + 1
 		c.Header("Retry-After", strconv.Itoa(seconds))

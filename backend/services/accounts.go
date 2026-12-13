@@ -22,6 +22,16 @@ var (
 	ErrCurrentPassword         = errors.New("current password is incorrect")
 )
 
+var dummyPasswordHash []byte
+
+func init() {
+	hash, err := bcrypt.GenerateFromPassword([]byte("oneimg-dummy-password-for-timing-equalization"), bcrypt.DefaultCost)
+	if err != nil {
+		panic(err)
+	}
+	dummyPasswordHash = hash
+}
+
 type AccountService struct {
 	db           *gorm.DB
 	recoveryPath string
@@ -53,7 +63,11 @@ func (s *AccountService) Authenticate(username, password string) (models.User, e
 	}
 	var user models.User
 	if err := s.db.Where("username = ?", username).First(&user).Error; err != nil {
-		return models.User{}, ErrInvalidCredentials
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			_ = bcrypt.CompareHashAndPassword(dummyPasswordHash, []byte(password))
+			return models.User{}, ErrInvalidCredentials
+		}
+		return models.User{}, err
 	}
 	if bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(password)) != nil {
 		return models.User{}, ErrInvalidCredentials

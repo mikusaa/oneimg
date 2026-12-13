@@ -213,6 +213,17 @@ v4.5.0 新增可选 PostgreSQL 16–18，SQLite 仍为默认：
 
 回滚限制：回滚至更早版本会重新放宽上述权限层级与密钥回退边界，不应为绕过权限拒绝或 `CONFIG_SECRET` 校验而降级；若因历史部署未配置 `CONFIG_SECRET` 而曾依赖 `SESSION_SECRET` 加密存储凭据，升级前应先备份并在隔离环境核对或重新保存存储凭据。
 
+### Web 响应头、媒体代理、`/api/docs` 与认证限流收紧
+
+保留 API v1 路径、历史外链与跨站 `<img>`/`<video>` 引用，但以下 Web 与认证行为有意收紧：
+
+- **自包含 `/api/docs`**：移除外部 CDN 的 Swagger UI 脚本、样式及 `persistAuthorization`，改为零外链的自包含 HTML 入口页，并附带严格 `Content-Security-Policy`、`X-Content-Type-Options: nosniff` 和 `X-Frame-Options: DENY`，直接提供 `/api/openapi.yaml` 与 `/api/openapi.json` 下载链接。需要交互式文档时请将契约导入本地客户端。
+- **全局安全响应头**：默认响应附加 `X-Content-Type-Options: nosniff` 与 `Referrer-Policy: strict-origin-when-cross-origin`；SPA 页面、`/api/*` 与 `/api/docs` 附加 `X-Frame-Options: DENY` 和 `Content-Security-Policy: frame-ancestors 'none'`（不覆盖历史 SVG、用户头像和 `/api/docs` 的更严格策略），公共媒体代理不附带限制外站 `<img>`/`<video>` 嵌入的框架阻断头。
+- **媒体代理与 Referer 校验修复**：所有媒体响应均返回 `X-Content-Type-Options: nosniff`，缺失 MIME 时回退为 `application/octet-stream`；`Cache-Control: public, max-age=31536000` 仅对成功的非 SVG 媒体响应（`200`/`206`/`304`）设置，错误响应不再长期缓存；WebDAV 非 `200`/`206`/`304` 响应不再透传上游错误页面正文，按 `403`/`404`/`416` 原样或 `502` 空正文返回；代理错误响应不再拼接内部原始错误细节并统一状态码。防盗链本站域名不再信任未鉴权的 `X-Forwarded-Host`，改为优先取 `APP_URL` 主机名并回退到请求 `Host`（支持 IPv6），白名单域名匹配不区分大小写；反向代理部署开启防盗链时，需确保 `APP_URL` 或转发的 `Host` 与公网域名一致。
+- **登录会话轮换与限流隔离**：密码登录与 Passkey 登录均会轮换新的会话 ID 并销毁登录前的旧会话；`POST /api/v1/me/passkeys/registration/options` 与 `POST /api/v1/me/passkeys/{id}/revoke` 纳入 `password-change` 主体限流（5 分钟 5 次）；限流表按策略隔离（各策略独立 10,000 窗口上限，耗尽注册限流表不再阻塞登录或 PAT 请求），按 IP 限流时 IPv6 按 `/56` 前缀合并计数。
+
+回滚限制：回滚至更早版本会重新引入外部 CDN 依赖、错误响应长期缓存、`X-Forwarded-Host` 防盗链绕过和共享限流表等问题；如需回滚应同步在反向代理层补齐等价安全响应头与转发头覆盖。
+
 ## 初始化与账号恢复
 
 ### 新安装

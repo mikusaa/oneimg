@@ -125,3 +125,26 @@ func TestRecoveryRequiresLocalCodeAndRevokesPasskeys(t *testing.T) {
 		t.Fatal("replay accepted")
 	}
 }
+
+func TestAuthenticateMissingUserAndDBError(t *testing.T) {
+	db := newServiceTestDB(t)
+	accounts := NewAccountService(db)
+
+	if len(dummyPasswordHash) == 0 {
+		t.Fatal("dummyPasswordHash was not initialized")
+	}
+	if _, err := accounts.Authenticate("nonexistent-user", "wrong-password"); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("missing user error = %v, want ErrInvalidCredentials", err)
+	}
+
+	if err := db.Migrator().DropTable(&models.User{}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := accounts.Authenticate("any-user", "any-password")
+	if err == nil {
+		t.Fatal("expected DB error after dropping users table")
+	}
+	if errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("DB error was masked as ErrInvalidCredentials: %v", err)
+	}
+}

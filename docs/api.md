@@ -147,7 +147,7 @@ unset ONEIMG_TOKEN
 
 ## 浏览器认证与完整契约
 
-项目网页使用 Session Cookie，写请求还需匹配的 `X-OneImg-CSRF`；外部集成优先使用 PAT，无需自行模拟网页登录。令牌管理和头像上传 / 移除仅接受浏览器会话，不能使用现有 PAT 创建另一枚 PAT。修改密码、注册或撤销 Passkey 等敏感操作还需当前密码。
+项目网页使用 Session Cookie，写请求还需匹配的 `X-OneImg-CSRF`；外部集成优先使用 PAT，无需自行模拟网页登录。令牌管理和头像上传 / 移除仅接受浏览器会话，不能使用现有 PAT 创建另一枚 PAT。修改密码、注册或撤销 Passkey 等敏感操作还需当前密码，并共享每用户 5 分钟 5 次的密码校验限流。
 
 在自己的部署中访问以下地址，将 `https://oneimg.example.com` 换成实际 Origin：
 
@@ -155,6 +155,6 @@ unset ONEIMG_TOKEN
 | --- | --- |
 | OpenAPI YAML | `https://oneimg.example.com/api/openapi.yaml` |
 | OpenAPI JSON | `https://oneimg.example.com/api/openapi.json` |
-| Swagger UI | `https://oneimg.example.com/api/docs` |
+| OpenAPI 契约入口页 | `https://oneimg.example.com/api/docs` |
 
-仓库契约源文件为 [api/openapi.yaml](../api/openapi.yaml)。Swagger UI 的界面资源由外部 CDN 加载；无外网环境可直接读取 YAML / JSON 契约。新增接口或生成客户端的维护方式见[开发指南](development.md#接口契约与客户端生成)。
+仓库契约源文件为 [api/openapi.yaml](../api/openapi.yaml)。`/api/docs` 为离线可用的自包含说明页，不加载外部 CDN 脚本或样式，仅提供 YAML / JSON 契约入口；如需交互式调试，可将 `/api/openapi.yaml` 或 `/api/openapi.json` 导入本地工具。新增接口或生成客户端的维护方式见[开发指南](development.md#接口契约与客户端生成)。
