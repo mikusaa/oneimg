@@ -56,10 +56,16 @@ type StorageBucketSummary struct {
 	Filesystem *FilesystemMetrics
 }
 
+const (
+	defaultPurgeBatchSize = 200
+	purgeDeleteChunkSize  = 400
+)
+
 type StorageService struct {
 	db                *gorm.DB
 	uploadsPath       string
 	filesystemMetrics func(string) (*FilesystemMetrics, error)
+	purgeBatchSize    int
 }
 
 type StorageInput struct {
@@ -70,7 +76,19 @@ type StorageInput struct {
 }
 
 func NewStorageService(db *gorm.DB) *StorageService {
-	return &StorageService{db: db, uploadsPath: "uploads", filesystemMetrics: readFilesystemMetrics}
+	return &StorageService{
+		db:                db,
+		uploadsPath:       "uploads",
+		filesystemMetrics: readFilesystemMetrics,
+		purgeBatchSize:    defaultPurgeBatchSize,
+	}
+}
+
+func (s *StorageService) effectivePurgeBatchSize() int {
+	if s.purgeBatchSize > 0 {
+		return s.purgeBatchSize
+	}
+	return defaultPurgeBatchSize
 }
 
 func (s *StorageService) WithContext(ctx context.Context) *StorageService {
@@ -327,6 +345,7 @@ func (s *StorageService) SetDisabled(id int, disabled bool) (models.Buckets, err
 
 // Delete 删除存储及其图片记录、标签关联和用户授权。purgeObjects 为 false 时保留远端物理对象。
 func (s *StorageService) Delete(ctx context.Context, id int, purgeObjects bool) error {
+	baseDB := s.db
 	s = s.WithContext(ctx)
 	storageTopology.RLock()
 	defer storageTopology.RUnlock()
@@ -348,56 +367,172 @@ func (s *StorageService) Delete(ctx context.Context, id int, purgeObjects bool) 
 		return ErrStorageInUseAsDefault
 	}
 	if purgeObjects {
-		images, keys, err := bucketImageKeys(s.db, bucket)
-		if err != nil {
-			return err
-		}
-		unlock := lockObjects(keys)
-		defer unlock()
-		if err := purgeBucketObjects(ctx, s.db, bucket, images); err != nil {
+		if err := s.purgeBucketInBatches(ctx, baseDB, &bucket); err != nil {
 			return err
 		}
 	}
 	return s.deleteBucketRecords(id, bucket)
 }
 
-func bucketImageKeys(db *gorm.DB, bucket models.Buckets) ([]models.Image, []string, error) {
-	var images []models.Image
-	if err := db.Where("bucket_id = ?", bucket.Id).Find(&images).Error; err != nil {
-		return nil, nil, err
-	}
-	var keys []string
-	for _, image := range images {
-		imageKeys, err := imageObjectKeys(image, bucket)
-		if err != nil {
-			return nil, nil, fmt.Errorf("%w: physical identity is unavailable", ErrStorageDelete)
-		}
-		keys = append(keys, imageKeys...)
-	}
-	return images, keys, nil
-}
-
-// purgeBucketObjects 删除桶内未被其他记录引用的物理对象；调用方需持有对象锁。
-func purgeBucketObjects(ctx context.Context, db *gorm.DB, bucket models.Buckets, images []models.Image) error {
-	ids := make([]int, 0, len(images))
-	for _, image := range images {
-		ids = append(ids, image.Id)
-	}
-	deleted := map[string]bool{}
-	for _, image := range images {
-		target, err := unreferencedImageObjects(db, image, bucket, ids)
+func (s *StorageService) purgeBucketInBatches(ctx context.Context, baseDB *gorm.DB, bucket *models.Buckets) error {
+	batchSize := s.effectivePurgeBatchSize()
+	disabledMarked := bucket.Disabled
+	for {
+		done, err := s.purgeOneBatch(ctx, baseDB, bucket, batchSize, &disabledMarked)
 		if err != nil {
 			return err
 		}
-		target, err = distinctDeletionTarget(target, bucket, deleted)
-		if err != nil {
-			return fmt.Errorf("%w: physical identity is unavailable", ErrStorageDelete)
-		}
-		if err := deleteStoredImage(ctx, target, bucket); err != nil {
-			return fmt.Errorf("%w: %v", ErrStorageDelete, err)
+		if done {
+			return nil
 		}
 	}
-	return nil
+}
+
+func (s *StorageService) purgeOneBatch(
+	ctx context.Context,
+	baseDB *gorm.DB,
+	bucket *models.Buckets,
+	batchSize int,
+	disabledMarked *bool,
+) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, fmt.Errorf("%w: %w", ErrStorageDelete, err)
+	}
+	var images []models.Image
+	if err := s.db.Where("bucket_id = ?", bucket.Id).Order("id ASC").Limit(batchSize).Find(&images).Error; err != nil {
+		return false, err
+	}
+	if len(images) == 0 {
+		return true, nil
+	}
+
+	batchIDs := make([]int, 0, len(images))
+	batchKeys := make([]string, 0, len(images)*2)
+	inBatchRefs := make(map[string]int, len(images)*2)
+	type imgKeys struct {
+		urlKey   string
+		thumbKey string
+	}
+	imageKeyMap := make([]imgKeys, len(images))
+
+	for i, img := range images {
+		batchIDs = append(batchIDs, img.Id)
+		seenOnImage := make(map[string]struct{}, 2)
+		if img.Url != "" {
+			key, err := physicalIdentity(*bucket, img.Url)
+			if err != nil {
+				return false, fmt.Errorf("%w: physical identity is unavailable", ErrStorageDelete)
+			}
+			imageKeyMap[i].urlKey = key
+			batchKeys = append(batchKeys, key)
+			seenOnImage[key] = struct{}{}
+		}
+		if strings.TrimSpace(img.Thumbnail) != "" {
+			key, err := physicalIdentity(*bucket, img.Thumbnail)
+			if err != nil {
+				return false, fmt.Errorf("%w: physical identity is unavailable", ErrStorageDelete)
+			}
+			imageKeyMap[i].thumbKey = key
+			batchKeys = append(batchKeys, key)
+			seenOnImage[key] = struct{}{}
+		}
+		for key := range seenOnImage {
+			inBatchRefs[key]++
+		}
+	}
+
+	if !*disabledMarked {
+		if err := s.db.Model(&models.Buckets{}).Where("id = ?", bucket.Id).Update("disabled", true).Error; err != nil {
+			return false, err
+		}
+		bucket.Disabled = true
+		*disabledMarked = true
+	}
+
+	unlock := lockObjects(batchKeys)
+	defer unlock()
+
+	var allBuckets []models.Buckets
+	if err := s.db.Find(&allBuckets).Error; err != nil {
+		return false, err
+	}
+	externallyReferenced, err := findReferencedPhysicalKeys(s.db, *bucket, images, batchIDs, allBuckets)
+	if err != nil {
+		return false, err
+	}
+
+	purged := make([]models.Image, 0, len(images))
+	for i, img := range images {
+		if err := ctx.Err(); err != nil {
+			if commitErr := commitPurgedImages(baseDB, bucket.Id, purged); commitErr != nil {
+				return false, fmt.Errorf("%w: %w (commit partial purge failed: %v)", ErrStorageDelete, err, commitErr)
+			}
+			return false, fmt.Errorf("%w: %w", ErrStorageDelete, err)
+		}
+
+		keys := imageKeyMap[i]
+		seenOnImage := make(map[string]struct{}, 2)
+		if keys.urlKey != "" {
+			seenOnImage[keys.urlKey] = struct{}{}
+		}
+		if keys.thumbKey != "" {
+			seenOnImage[keys.thumbKey] = struct{}{}
+		}
+		for key := range seenOnImage {
+			inBatchRefs[key]--
+		}
+
+		target := img
+		if keys.urlKey == "" || externallyReferenced[keys.urlKey] || inBatchRefs[keys.urlKey] > 0 {
+			target.Url = ""
+		}
+		if keys.thumbKey == "" || keys.thumbKey == keys.urlKey || externallyReferenced[keys.thumbKey] || inBatchRefs[keys.thumbKey] > 0 {
+			target.Thumbnail = ""
+		}
+
+		if err := deleteStoredImage(ctx, target, *bucket); err != nil {
+			if commitErr := commitPurgedImages(baseDB, bucket.Id, purged); commitErr != nil {
+				return false, fmt.Errorf("%w: %w (commit partial purge failed: %v)", ErrStorageDelete, err, commitErr)
+			}
+			return false, fmt.Errorf("%w: %w", ErrStorageDelete, err)
+		}
+		purged = append(purged, img)
+	}
+
+	if err := commitPurgedImages(baseDB, bucket.Id, purged); err != nil {
+		return false, err
+	}
+	return false, nil
+}
+
+func commitPurgedImages(baseDB *gorm.DB, bucketID int, purged []models.Image) error {
+	if len(purged) == 0 {
+		return nil
+	}
+	purgedIDs := make([]int, 0, len(purged))
+	var freedBytes uint64
+	for _, img := range purged {
+		purgedIDs = append(purgedIDs, img.Id)
+		freedBytes += imageStorageBytes(img)
+	}
+	commitCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	return baseDB.WithContext(commitCtx).Transaction(func(tx *gorm.DB) error {
+		for start := 0; start < len(purgedIDs); start += purgeDeleteChunkSize {
+			end := start + purgeDeleteChunkSize
+			if end > len(purgedIDs) {
+				end = len(purgedIDs)
+			}
+			chunk := purgedIDs[start:end]
+			if err := tx.Where("image_id IN ?", chunk).Delete(&models.ImageToTags{}).Error; err != nil {
+				return err
+			}
+			if err := tx.Where("id IN ?", chunk).Delete(&models.Image{}).Error; err != nil {
+				return err
+			}
+		}
+		return decrementBucketUsage(tx, bucketID, freedBytes)
+	})
 }
 
 func (s *StorageService) deleteBucketRecords(id int, bucket models.Buckets) error {

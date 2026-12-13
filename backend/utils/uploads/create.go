@@ -71,7 +71,13 @@ func newObjectWriter(setting *models.Settings, bucket *models.Buckets) (objectWr
 			}
 			return err
 		}
-		writer.remove = func(_ context.Context, key string) error { return os.Remove(storageobject.LocalPath(key)) }
+		writer.remove = func(_ context.Context, key string) error {
+			err := os.Remove(storageobject.LocalPath(key))
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			return err
+		}
 	case "s3", "r2":
 		client, err := s3.NewS3Client(*setting, *bucket)
 		if err != nil {
@@ -118,7 +124,13 @@ func newObjectWriter(setting *models.Settings, bucket *models.Buckets) (objectWr
 		writer.create = func(ctx context.Context, key string, body io.ReadSeeker, _ string) error {
 			return client.WebDAVCreate(ctx, key, body)
 		}
-		writer.remove = client.WebDAVDelete
+		writer.remove = func(ctx context.Context, key string) error {
+			err := client.WebDAVDelete(ctx, key)
+			if errors.Is(err, storageobject.ErrNotFound) {
+				return nil
+			}
+			return err
+		}
 	case "ftp":
 		cfg, err := buckets.ConvertToFTPBucket(bucket.Config)
 		if err != nil {
@@ -128,7 +140,13 @@ func newObjectWriter(setting *models.Settings, bucket *models.Buckets) (objectWr
 		writer.create = func(ctx context.Context, key string, body io.ReadSeeker, _ string) error {
 			return client.UploadCreate(ctx, key, body)
 		}
-		writer.remove = func(_ context.Context, key string) error { return client.DeleteImage(key) }
+		writer.remove = func(ctx context.Context, key string) error {
+			err := client.DeleteImageContext(ctx, key)
+			if errors.Is(err, storageobject.ErrNotFound) {
+				return nil
+			}
+			return err
+		}
 		writer.close = func() { _ = client.Close() }
 	default:
 		return writer, errors.New("unsupported storage type")

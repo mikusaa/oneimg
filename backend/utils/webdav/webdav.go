@@ -276,6 +276,9 @@ func (c *WebDAVClient) WebDAVDelete(ctx context.Context, path string) error {
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		return nil
 	}
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
+		return storageobject.ErrNotFound
+	}
 	return fmt.Errorf("删除失败，状态码：%d", resp.StatusCode)
 }
 

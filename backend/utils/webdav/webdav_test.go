@@ -66,3 +66,44 @@ func TestConditionalCreateAndEncodedHistoricalPaths(t *testing.T) {
 		}
 	}
 }
+
+func TestWebDAVDeleteStatusClassification(t *testing.T) {
+	var status atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodDelete {
+			t.Errorf("unexpected method %s", r.Method)
+		}
+		w.WriteHeader(int(status.Load()))
+	}))
+	defer upstream.Close()
+	c := Client(Config{BaseURL: upstream.URL})
+
+	for _, tc := range []struct {
+		code        int
+		wantNil     bool
+		wantMissing bool
+	}{
+		{http.StatusOK, true, false},
+		{http.StatusNoContent, true, false},
+		{http.StatusNotFound, false, true},
+		{http.StatusGone, false, true},
+		{http.StatusUnauthorized, false, false},
+		{http.StatusForbidden, false, false},
+		{http.StatusInternalServerError, false, false},
+	} {
+		status.Store(int32(tc.code))
+		err := c.WebDAVDelete(context.Background(), "/uploads/a.png")
+		if tc.wantNil {
+			if err != nil {
+				t.Fatalf("status %d => err %v, want nil", tc.code, err)
+			}
+			continue
+		}
+		if err == nil {
+			t.Fatalf("status %d => nil, want error", tc.code)
+		}
+		if gotMissing := errors.Is(err, storageobject.ErrNotFound); gotMissing != tc.wantMissing {
+			t.Fatalf("status %d => ErrNotFound=%v (err=%v), want %v", tc.code, gotMissing, err, tc.wantMissing)
+		}
+	}
+}

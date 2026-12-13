@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"net"
+	"net/textproto"
 	"oneimg/backend/utils/storageobject"
 	"path"
 	"path/filepath"
@@ -62,8 +63,10 @@ func (f *FTPUtil) UploadCreate(ctx context.Context, path string, body io.Reader)
 
 // FTPUtil FTP工具类
 type FTPUtil struct {
-	config FTPConfig
-	conn   *ftp.ServerConn // FTP连接实例
+	config      FTPConfig
+	conn        *ftp.ServerConn // FTP连接实例
+	controlConn net.Conn
+	connCtx     context.Context
 }
 
 // NewFTPUtil 初始化FTP工具类
@@ -103,12 +106,16 @@ func (f *FTPUtil) GetClient() (*ftp.ServerConn, error) {
 		requestCtx = context.Background()
 	}
 	dialer := &net.Dialer{Timeout: time.Duration(f.config.Timeout) * time.Second}
+	var controlConn net.Conn
 	conn, err := ftp.Dial(addr,
 		ftp.DialWithTimeout(time.Duration(f.config.Timeout)*time.Second),
 		ftp.DialWithDialFunc(func(network, address string) (net.Conn, error) {
 			connection, err := dialer.DialContext(requestCtx, network, address)
 			if err != nil {
 				return nil, err
+			}
+			if controlConn == nil {
+				controlConn = connection
 			}
 			stop := context.AfterFunc(requestCtx, func() { _ = connection.Close() })
 			return &requestConn{Conn: connection, stop: stop}, nil
@@ -129,6 +136,8 @@ func (f *FTPUtil) GetClient() (*ftp.ServerConn, error) {
 	// conn.SetTransferMode(ftp.Active)
 
 	f.conn = conn
+	f.controlConn = controlConn
+	f.connCtx = requestCtx
 	return conn, nil
 }
 
@@ -189,23 +198,73 @@ func (f *FTPUtil) GetFileStream(remotePath string) ([]byte, int64, error) {
 // DeleteImage 删除FTP服务器上的图片
 // remotePath: 远程文件路径
 func (f *FTPUtil) DeleteImage(remotePath string) error {
-	remotePath = ObjectPath(remotePath)
-	// 获取客户端
-	client, err := f.GetClient()
-	if err != nil {
+	return f.DeleteImageContext(context.Background(), remotePath)
+}
+
+// DeleteImageContext 使用指定上下文删除FTP服务器上的图片。
+func (f *FTPUtil) DeleteImageContext(ctx context.Context, remotePath string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-
-	// 删除文件
-	if err := client.Delete(remotePath); err != nil {
-		// 兼容不同FTP服务器的错误码（文件不存在）
-		if strings.Contains(err.Error(), "550") || strings.Contains(err.Error(), "No such file") {
-			return errors.New("文件不存在")
+	f.config.Context = ctx
+	remotePath = ObjectPath(remotePath)
+	client, err := f.GetClient()
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
 		}
-		return fmt.Errorf("删除图片失败: %w", err)
+		return err
+	}
+	if ctx.Done() != nil && f.connCtx != ctx && f.controlConn != nil {
+		conn := f.controlConn
+		stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+		defer stop()
+	}
+
+	if err := client.Delete(remotePath); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		return classifyFTPDeleteError(ctx, client, remotePath, err)
 	}
 
 	return nil
+}
+
+func classifyFTPDeleteError(ctx context.Context, client *ftp.ServerConn, remotePath string, err error) error {
+	msg := strings.ToLower(err.Error())
+	var protoErr *textproto.Error
+	hasProto := errors.As(err, &protoErr)
+
+	if (hasProto && protoErr.Code == 530) || strings.Contains(msg, "530") ||
+		containsAny(msg, "permission", "denied", "forbidden", "access", "read-only", "readonly") {
+		return fmt.Errorf("删除图片失败: %w", err)
+	}
+	if containsAny(msg, "no such file", "not found", "does not exist", "doesn't exist", "cannot find") {
+		return storageobject.ErrNotFound
+	}
+	if (hasProto && protoErr.Code == 550) || strings.Contains(msg, "550") {
+		if _, sizeErr := client.FileSize(remotePath); sizeErr == nil {
+			return fmt.Errorf("删除图片失败: %w", err)
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		return storageobject.ErrNotFound
+	}
+	return fmt.Errorf("删除图片失败: %w", err)
+}
+
+func containsAny(value string, needles ...string) bool {
+	for _, needle := range needles {
+		if strings.Contains(value, needle) {
+			return true
+		}
+	}
+	return false
 }
 
 // Close 关闭FTP连接
@@ -213,6 +272,8 @@ func (f *FTPUtil) Close() error {
 	if f.conn != nil {
 		err := f.conn.Quit()
 		f.conn = nil
+		f.controlConn = nil
+		f.connCtx = nil
 		return err
 	}
 	return nil
