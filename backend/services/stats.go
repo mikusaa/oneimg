@@ -173,7 +173,7 @@ func (s *StatsService) Dashboard(user models.User) (DashboardStats, error) {
 	}
 
 	var recent []models.Image
-	if err := s.imageScope(user).Order("created_at DESC, id DESC").Limit(10).Find(&recent).Error; err != nil {
+	if err := s.imageScope(user).Order("created_at DESC NULLS LAST, id DESC").Limit(10).Find(&recent).Error; err != nil {
 		return result, err
 	}
 	result.RecentImages, err = s.Images().attachMetadata(recent)
