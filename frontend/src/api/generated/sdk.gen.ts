@@ -321,7 +321,7 @@ export const listImages = <ThrowOnError extends boolean = false>(options?: Optio
  * 新增图片只接受真实 JPEG/PNG/GIF/WebP，拒绝 SVG 及伪装内容。
  * 默认图像预算为 40000000 像素、单边 16384；服务器可降低预算。
  * 忙碌时文件返回 image_processing_busy，客户端应稍后手动重试，不无限自动重试。
- * 目标存储已停用时整批返回 409 storage_disabled。
+ * 目标存储已停用时整批返回 409 storage_disabled；存储桶容量已满时单文件返回 storage_capacity_exceeded。
  *
  */
 export const uploadImages = <ThrowOnError extends boolean = false>(options: Options<UploadImagesData, ThrowOnError>): RequestResult<UploadImagesResponses, UploadImagesErrors, ThrowOnError> => (options.client ?? client).post<UploadImagesResponses, UploadImagesErrors, ThrowOnError>({
@@ -368,7 +368,7 @@ export const getImage = <ThrowOnError extends boolean = false>(options: Options<
 /**
  * 导入远程图片
  *
- * 无效格式或超出图像预算返回 422；目标存储已停用返回 409 storage_disabled；处理繁忙返回 503 和 Retry-After，客户端应稍后重试。
+ * 无效格式或超出图像预算返回 422；目标存储已停用返回 409 storage_disabled，存储桶容量已满返回 409 storage_capacity_exceeded；远程导入并发已满（remote_import_busy）或图像处理繁忙（image_processing_busy）返回 503 和 Retry-After，客户端应稍后重试。
  */
 export const importImage = <ThrowOnError extends boolean = false>(options: Options<ImportImageData, ThrowOnError>): RequestResult<ImportImageResponses, ImportImageErrors, ThrowOnError> => (options.client ?? client).post<ImportImageResponses, ImportImageErrors, ThrowOnError>({
     security: [{

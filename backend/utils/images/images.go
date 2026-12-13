@@ -60,6 +60,7 @@ func InitImageService() {
 // ProcessedImage 处理后的图片数据
 type ProcessedImage struct {
 	OriginalBytes   []byte // 原始文件字节
+	OriginalSize    int64  // 原始文件字节数
 	CompressedBytes []byte // 处理后的字节
 	ThumbnailBytes  []byte // 缩略图字节
 	Width           int    // 图片宽度
@@ -130,7 +131,7 @@ func (s *ImageService) ProcessImageContext(ctx context.Context, file io.Reader, 
 	if setting.AllowedTypes != "" && !slices.Contains(strings.Split(setting.AllowedTypes, ","), mime) {
 		return nil, ErrUnsupportedFormat
 	}
-	processed := &ProcessedImage{OriginalBytes: data, CompressedBytes: data, Width: cfg.Width, Height: cfg.Height, Format: format, MimeType: mime}
+	processed := &ProcessedImage{OriginalSize: int64(len(data)), CompressedBytes: data, Width: cfg.Width, Height: cfg.Height, Format: format, MimeType: mime}
 	if !animated {
 		img, _, err := s.decodeBytes(data)
 		if err != nil {
@@ -140,13 +141,16 @@ func (s *ImageService) ProcessImageContext(ctx context.Context, file io.Reader, 
 			return nil, err
 		}
 		processed.Width, processed.Height = img.Bounds().Dx(), img.Bounds().Dy()
-		processed.CompressedBytes, processed.Format, processed.MimeType, err = s.processMainImage(data, img, format, mime, int64(len(data)), setting)
+		processed.CompressedBytes, processed.Format, processed.MimeType, err = s.processMainImage(data, img, format, mime, processed.OriginalSize, setting)
 		if err != nil {
 			return nil, err
 		}
-		processed.ThumbnailBytes, err = s.generateThumbnail(img, format, mime)
-		if err != nil {
-			return nil, err
+		data = nil
+		if setting.Thumbnail {
+			processed.ThumbnailBytes, err = s.generateThumbnail(img, format, mime)
+			if err != nil {
+				return nil, err
+			}
 		}
 	}
 	if err := ctx.Err(); err != nil {
