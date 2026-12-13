@@ -1,12 +1,15 @@
 package database
 
 import (
+	"context"
 	"errors"
 	"fmt"
-	"gorm.io/gorm"
 	"math"
-	"oneimg/backend/models"
 	"time"
+
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+	"oneimg/backend/models"
 )
 
 const SchemaVersion = "postgres_support_v1"
@@ -19,6 +22,42 @@ type SchemaMigration struct {
 }
 
 func (SchemaMigration) TableName() string { return "oneimg_schema_migrations" }
+
+// WithStartupLock serializes startup schema and compatibility migrations on
+// PostgreSQL using one dedicated session-level advisory lock connection.
+// SQLite is single-process per database file and runs fn directly.
+func WithStartupLock(ctx context.Context, db *Database, fn func(locked *Database) error) error {
+	if db == nil || db.DB == nil {
+		return errors.New("database is nil")
+	}
+	if db.DB.Dialector.Name() != "postgres" {
+		return fn(db)
+	}
+	sqlDB, err := db.DB.DB()
+	if err != nil {
+		return errors.New("database connection unavailable")
+	}
+	conn, err := sqlDB.Conn(ctx)
+	if err != nil {
+		return errors.New("cannot acquire startup migration connection")
+	}
+	defer conn.Close()
+
+	if _, err := conn.ExecContext(ctx, "SELECT pg_advisory_lock($1)", MigrationLock); err != nil {
+		return errors.New("cannot acquire startup migration lock")
+	}
+	defer func() {
+		unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, _ = conn.ExecContext(unlockCtx, "SELECT pg_advisory_unlock($1)", MigrationLock)
+	}()
+
+	locked, err := gorm.Open(postgres.New(postgres.Config{Conn: conn}), gormConfig())
+	if err != nil {
+		return errors.New("cannot initialize locked database session")
+	}
+	return fn(&Database{DB: locked.WithContext(ctx)})
+}
 func Models() []any {
 	return []any{&models.Tags{}, &models.User{}, &models.PasskeyCredential{}, &models.PersonalAccessToken{}, &models.Image{}, &models.Settings{}, &models.ImageToTags{}, &models.Buckets{}}
 }

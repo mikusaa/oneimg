@@ -143,7 +143,7 @@ SQLite 为默认数据库，无需额外配置。v4.5.0 起可选择 PostgreSQL 
 | `DB_CONN_MAX_LIFETIME` | `30m` | 正持续时间 |
 | `DB_CONN_MAX_IDLE_TIME` | `5m` | 正持续时间 |
 
-SQLite 默认启用 WAL 模式，运行时会在 `data.db` 同目录生成 `data.db-wal` 和 `data.db-shm` 伴随文件；数据库目录必须位于本地文件系统，不支持 NFS、SMB 等网络文件系统。备份 SQLite 时应先停止应用，或使用 `sqlite3 data.db ".backup ..."` / `VACUUM INTO` 创建一致副本，切勿在应用运行期间只复制单个 `data.db`。
+SQLite 每个数据库文件只支持单个应用进程访问，默认启用 WAL 模式，运行时会在 `data.db` 同目录生成 `data.db-wal` 和 `data.db-shm` 伴随文件；数据库目录必须位于本地文件系统，不支持 NFS、SMB 等网络文件系统。不要让多个 OneImg 实例或外部写入进程同时打开同一个 SQLite 文件；备份 SQLite 时应先停止应用，或使用 `sqlite3 data.db ".backup ..."` / `VACUUM INTO` 创建一致副本，切勿在应用运行期间只复制单个 `data.db`。
 
 PostgreSQL URL 的 `connect_timeout` 默认 5 秒，支持 1–300 秒；初次连接检查也受此限制。连接失败或结构迁移失败会停止启动，不能通过自动创建 SQLite 绕过失败。已有业务对象但没有受支持迁移标记的 PostgreSQL schema 会被拒绝，应按[停机迁移](upgrading.md#sqlite-迁移到-postgresql)重新准备空目标。
 
