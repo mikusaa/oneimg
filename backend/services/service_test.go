@@ -99,6 +99,70 @@ func TestPersonalAccessTokenLifecycle(t *testing.T) {
 	}
 }
 
+func TestPersonalAccessTokenLastUsedAtThrottling(t *testing.T) {
+	db := newServiceTestDB(t)
+	user := createServiceTestUser(t, db, "throttle-user", "correct-password", models.RoleAdmin)
+	service := NewTokenService(db, "test-token-hmac-secret")
+
+	t0 := time.Date(2026, time.August, 29, 12, 0, 0, 0, time.UTC)
+	current := t0
+	service.now = func() time.Time { return current }
+
+	created, err := service.Create(user.ID, CreateTokenInput{
+		AuthVersion: user.AuthVersion,
+		Name:        "throttled",
+		Scopes:      []string{"images:read"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var updateCount int
+	if err := db.Callback().Update().Before("gorm:update").Register("test:count_pat_updates", func(tx *gorm.DB) {
+		if tx.Statement.Table == "personal_access_tokens" {
+			updateCount++
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	assertLastUsed := func(step string, wantTime time.Time, wantUpdates int) {
+		t.Helper()
+		token, _, err := service.Authenticate(created.Plain)
+		if err != nil {
+			t.Fatalf("%s: Authenticate: %v", step, err)
+		}
+		if token.LastUsedAt == nil || !token.LastUsedAt.Equal(wantTime) {
+			t.Fatalf("%s: returned LastUsedAt = %v, want %v", step, token.LastUsedAt, wantTime)
+		}
+		var stored models.PersonalAccessToken
+		if err := db.First(&stored, created.Token.ID).Error; err != nil {
+			t.Fatalf("%s: reload token: %v", step, err)
+		}
+		if stored.LastUsedAt == nil || !stored.LastUsedAt.Equal(wantTime) {
+			t.Fatalf("%s: stored LastUsedAt = %v, want %v", step, stored.LastUsedAt, wantTime)
+		}
+		if updateCount != wantUpdates {
+			t.Fatalf("%s: updateCount = %d, want %d", step, updateCount, wantUpdates)
+		}
+	}
+
+	assertLastUsed("first auth sets last_used_at", t0, 1)
+
+	current = t0.Add(30 * time.Second)
+	assertLastUsed("within 1m (+30s) skips write", t0, 1)
+
+	current = t0.Add(59 * time.Second)
+	assertLastUsed("within 1m (+59s) skips write", t0, 1)
+
+	t1 := t0.Add(time.Minute)
+	current = t1
+	assertLastUsed("at >= 1m (+60s) updates last_used_at", t1, 2)
+
+	current = t1.Add(10 * time.Second)
+	assertLastUsed("within 1m after second update skips write", t1, 2)
+}
+
 const sha256HexLength = 64
 
 func TestParseTokenPrefixAllowsBase64URLUnderscore(t *testing.T) {
