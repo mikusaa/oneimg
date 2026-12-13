@@ -121,11 +121,32 @@ func TestWithStartupLockPostgresSerializesAndReleasesOnPanic(t *testing.T) {
 		return acquired
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	lockClassID := uint32(uint64(database.MigrationLock) >> 32)
+	lockObjID := uint32(database.MigrationLock)
+	holderLockCount := func(pid int) int {
+		t.Helper()
+		var count int
+		if err := pool2.DB.Raw(
+			"SELECT COUNT(*) FROM pg_locks WHERE locktype = 'advisory' AND pid = ? AND granted AND classid = ? AND objid = ? AND objsubid = 1",
+			pid, lockClassID, lockObjID,
+		).Scan(&count).Error; err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	// Normal execution: lock is held inside fn and released after return.
+	var normalPID int
 	if err := database.WithStartupLock(ctx, pool1, func(locked *database.Database) error {
+		if err := locked.DB.Raw("SELECT pg_backend_pid()").Scan(&normalPID).Error; err != nil {
+			return err
+		}
+		if got := holderLockCount(normalPID); got != 1 {
+			t.Fatalf("expected holder pid %d to hold MigrationLock, count=%d", normalPID, got)
+		}
 		if tryAcquireOnPool2() {
 			t.Fatal("second session acquired MigrationLock while WithStartupLock was active")
 		}
@@ -134,11 +155,18 @@ func TestWithStartupLockPostgresSerializesAndReleasesOnPanic(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if !tryAcquireOnPool2() {
-		t.Fatal("MigrationLock was not released after WithStartupLock returned")
+	if got := holderLockCount(normalPID); got != 0 {
+		t.Fatalf("MigrationLock was not released by pid %d after WithStartupLock returned (count=%d)", normalPID, got)
+	}
+	if err := database.WithStartupLock(ctx, pool2, func(locked *database.Database) error {
+		var one int
+		return locked.DB.Raw("SELECT 1").Scan(&one).Error
+	}); err != nil {
+		t.Fatalf("second pool could not acquire MigrationLock after normal return: %v", err)
 	}
 
 	// Panic inside fn: deferred unlock + conn close must still release the lock.
+	var panicPID int
 	panicked := false
 	func() {
 		defer func() {
@@ -146,7 +174,13 @@ func TestWithStartupLockPostgresSerializesAndReleasesOnPanic(t *testing.T) {
 				panicked = true
 			}
 		}()
-		_ = database.WithStartupLock(ctx, pool1, func(*database.Database) error {
+		_ = database.WithStartupLock(ctx, pool1, func(locked *database.Database) error {
+			if err := locked.DB.Raw("SELECT pg_backend_pid()").Scan(&panicPID).Error; err != nil {
+				t.Fatal(err)
+			}
+			if got := holderLockCount(panicPID); got != 1 {
+				t.Fatalf("expected holder pid %d to hold MigrationLock before panic, count=%d", panicPID, got)
+			}
 			if tryAcquireOnPool2() {
 				t.Fatal("second session acquired MigrationLock before panic")
 			}
@@ -156,7 +190,13 @@ func TestWithStartupLockPostgresSerializesAndReleasesOnPanic(t *testing.T) {
 	if !panicked {
 		t.Fatal("expected panic from fn")
 	}
-	if !tryAcquireOnPool2() {
-		t.Fatal("MigrationLock was not released after panic")
+	if got := holderLockCount(panicPID); got != 0 {
+		t.Fatalf("MigrationLock was not released by pid %d after panic (count=%d)", panicPID, got)
+	}
+	if err := database.WithStartupLock(ctx, pool2, func(locked *database.Database) error {
+		var one int
+		return locked.DB.Raw("SELECT 1").Scan(&one).Error
+	}); err != nil {
+		t.Fatalf("second pool could not acquire MigrationLock after panic: %v", err)
 	}
 }
