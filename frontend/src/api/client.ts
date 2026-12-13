@@ -1,7 +1,7 @@
-import type { CreatedPersonalAccessToken, CreateTokenRequest, DashboardStats, Image, ManagedUser, PersonalAccessToken, Problem, StorageBucket, StorageRequest, Tag, TagUsage, TrendPoint, UploadBatch, User } from './generated/types.gen'
+import type { CreatedPersonalAccessToken, CreateTokenRequest, DashboardStats, Image, ManagedUser, PersonalAccessToken, Problem, StorageBucket, StorageConnectionTestRequest, StorageRequest, Tag, TagUsage, TrendPoint, UploadBatch, User } from './generated/types.gen'
 import { client as generatedClient } from './generated/client.gen'
 
-export type { CreatedPersonalAccessToken, CreateTokenRequest, DashboardStats, FieldProblem, Image, ManagedUser, PersonalAccessToken, Problem, StorageBucket, StorageConfig, StorageRequest, Tag, TagUsage, TrendPoint, UploadBatch, User } from './generated/types.gen'
+export type { CreatedPersonalAccessToken, CreateTokenRequest, DashboardStats, FieldProblem, Image, ManagedUser, PersonalAccessToken, Problem, StorageBucket, StorageConfig, StorageConnectionTestRequest, StorageRequest, Tag, TagUsage, TrendPoint, UploadBatch, User } from './generated/types.gen'
 
 /** GET /me/passkeys 的列表项（OpenAPI 里还是通用 DataEnvelope） */
 export interface PasskeyRecord {
@@ -18,7 +18,7 @@ export type Envelope<T> = { data: T; meta?: { pagination?: { page: number; page_
 
 export class ApiError extends Error {
   problem: Problem
-  /** 429 时服务器建议等待的秒数（Retry-After） */
+  /** 服务器通过 Retry-After 建议等待的秒数 */
   retryAfter?: number
   constructor(problem: Problem, retryAfter?: number) {
     super(problem?.detail || 'API request failed')
@@ -28,13 +28,29 @@ export class ApiError extends Error {
   }
 }
 
-/** 接口错误的提示文字：限流时说明等待时间，其他情况用服务器的 detail */
+function parseRetryAfter(value: string | null): number | undefined {
+  if (!value) return undefined
+  const trimmed = value.trim()
+  if (!trimmed) return undefined
+  const seconds = Number(trimmed)
+  if (Number.isFinite(seconds) && seconds > 0) return Math.ceil(seconds)
+  const timestamp = Date.parse(trimmed)
+  if (!Number.isNaN(timestamp)) {
+    const diff = Math.ceil((timestamp - Date.now()) / 1000)
+    return diff > 0 ? diff : undefined
+  }
+  return undefined
+}
+
+/** 接口错误的提示文字：429 说明限流等待时间，其他带 Retry-After 的保留服务器 detail 并附重试提示 */
 export const errorMessage = (error: unknown, fallback: string) => {
   if (!(error instanceof ApiError)) return fallback
-  if (error.problem?.status === 429 || error.retryAfter) {
+  if (error.problem?.status === 429) {
     return error.retryAfter ? `操作太频繁，请 ${error.retryAfter} 秒后再试` : '操作太频繁，请稍后再试'
   }
-  return error.problem?.detail || fallback
+  const detail = error.problem?.detail || fallback
+  if (error.retryAfter) return `${detail}（请约 ${error.retryAfter} 秒后重试）`
+  return detail
 }
 
 /** 字段级错误：{ 字段名: 提示 } */
@@ -84,7 +100,7 @@ async function requestEnvelope<T>(path: string, init: RequestInit = {}): Promise
   if (response.status === 204) return { data: undefined as T }
   const payload = await response.json().catch(() => null)
   if (!response.ok) {
-    const retryAfter = Number(response.headers.get('Retry-After')) || undefined
+    const retryAfter = parseRetryAfter(response.headers.get('Retry-After'))
     throw new ApiError((payload ?? { status: response.status }) as Problem, retryAfter)
   }
   return payload as Envelope<T>
@@ -126,7 +142,7 @@ export const api = {
   /** purgeObjects 为 true 时同时清理未被其他记录引用的远端文件 */
   deleteBucket: (id: number, purgeObjects = false) => request<void>(`/storage-buckets/${id}${purgeObjects ? '?purge_objects=true' : ''}`, { method: 'DELETE' }),
   setBucketDisabled: (id: number, disabled: boolean) => request<StorageBucket>(`/storage-buckets/${id}/${disabled ? 'disable' : 'enable'}`, { method: 'POST' }),
-  testBucketConnection: (body: StorageRequest & { id?: number }) => request<{ detail: string }>('/storage-connection-tests', { method: 'POST', body: JSON.stringify(body) }),
+  testBucketConnection: (body: StorageConnectionTestRequest) => request<{ detail: string }>('/storage-connection-tests', { method: 'POST', body: JSON.stringify(body) }),
   listUsers: (query = '') => request<User[]>(`/users${query ? `?${query}` : ''}`),
   /** 带分页信息的用户列表 */
   listUsersPage: (query = '') => requestEnvelope<ManagedUser[]>(`/users${query ? `?${query}` : ''}`),
@@ -167,9 +183,28 @@ function uploadWithProgress<T>(url: string, body: FormData, onProgress?: (value:
     if (token) xhr.setRequestHeader('X-OneImg-CSRF', token)
     xhr.upload.onprogress = event => { if (event.lengthComputable) onProgress?.(Math.round(event.loaded / event.total * 100)) }
     xhr.onerror = () => reject(new Error('Network request failed'))
+    xhr.onabort = () => reject(new Error('Request aborted'))
+    xhr.ontimeout = () => reject(new Error('Request timed out'))
     xhr.onload = () => {
-      const payload = JSON.parse(xhr.responseText || 'null') as Envelope<T> | Problem
-      if (xhr.status < 200 || xhr.status >= 300) return reject(new ApiError(payload as Problem))
+      const retryAfter = parseRetryAfter(xhr.getResponseHeader('Retry-After'))
+      let payload: Envelope<T> | Problem | null = null
+      try {
+        payload = JSON.parse(xhr.responseText || 'null') as Envelope<T> | Problem | null
+      } catch {
+        payload = null
+      }
+      if (xhr.status < 200 || xhr.status >= 300) {
+        const problem = payload && typeof payload === 'object'
+          ? { status: xhr.status, ...payload } as Problem
+          : {
+              status: xhr.status,
+              detail: xhr.status === 413 ? '上传文件过大，超出服务器限制' : `服务器响应异常（HTTP ${xhr.status}）`,
+            } as Problem
+        return reject(new ApiError(problem, retryAfter))
+      }
+      if (!payload || typeof payload !== 'object' || !('data' in payload)) {
+        return reject(new ApiError({ status: xhr.status, detail: '服务器返回了无法解析的响应' } as Problem, retryAfter))
+      }
       resolve((payload as Envelope<T>).data)
     }
     xhr.send(body)

@@ -297,6 +297,7 @@ func TestProcessImageAppliesJPEGOrientationBeforeWebPEncoding(t *testing.T) {
 
 	processed, err := svc.ProcessImage(readSeekCloser{bytes.NewReader(fileBytes)}, header, models.Settings{
 		SaveWebp:         true,
+		Thumbnail:        true,
 		MainImageQuality: 10,
 	}, 1)
 	if err != nil {
@@ -335,6 +336,7 @@ func TestProcessImageOriginalJPEGPreservesBytesButUsesVisualOrientation(t *testi
 	processed, err := svc.ProcessImage(readSeekCloser{bytes.NewReader(fileBytes)}, header, models.Settings{
 		OriginalImage: true,
 		SaveWebp:      true,
+		Thumbnail:     true,
 	}, 1)
 	if err != nil {
 		t.Fatalf("ProcessImage() error = %v", err)
@@ -601,6 +603,7 @@ func TestProcessImagePNGGeneratesWebPThumbnail(t *testing.T) {
 
 	processed, err := svc.ProcessImage(readSeekCloser{bytes.NewReader(fileBytes)}, header, models.Settings{
 		SaveWebp:         true,
+		Thumbnail:        true,
 		MainImageQuality: 85,
 	}, 1)
 	if err != nil {
@@ -619,7 +622,7 @@ func TestProcessImageGIFGeneratesWebPThumbnail(t *testing.T) {
 	fileBytes := testGIFBytes(t)
 	header := testHeader("sample.gif", "image/gif", len(fileBytes))
 
-	processed, err := svc.ProcessImage(readSeekCloser{bytes.NewReader(fileBytes)}, header, models.Settings{}, 1)
+	processed, err := svc.ProcessImage(readSeekCloser{bytes.NewReader(fileBytes)}, header, models.Settings{Thumbnail: true}, 1)
 	if err != nil {
 		t.Fatalf("ProcessImage() error = %v", err)
 	}
@@ -628,6 +631,30 @@ func TestProcessImageGIFGeneratesWebPThumbnail(t *testing.T) {
 	}
 	if _, err := webp.Decode(bytes.NewReader(processed.ThumbnailBytes)); err != nil {
 		t.Fatalf("gif thumbnail should be webp: %v", err)
+	}
+}
+
+func TestProcessImageSkipsThumbnailWhenDisabledAndDropsOriginalBytes(t *testing.T) {
+	svc := &ImageService{}
+	fileBytes, _ := testLargePNGBytes(t)
+	header := testHeader("sample.png", "image/png", len(fileBytes))
+
+	processed, err := svc.ProcessImage(readSeekCloser{bytes.NewReader(fileBytes)}, header, models.Settings{
+		SaveWebp:         true,
+		Thumbnail:        false,
+		MainImageQuality: 10,
+	}, 1)
+	if err != nil {
+		t.Fatalf("ProcessImage() error = %v", err)
+	}
+	if len(processed.ThumbnailBytes) != 0 {
+		t.Fatalf("ThumbnailBytes = %d bytes, want 0 when setting.Thumbnail is false", len(processed.ThumbnailBytes))
+	}
+	if processed.OriginalSize != int64(len(fileBytes)) {
+		t.Fatalf("OriginalSize = %d, want %d", processed.OriginalSize, len(fileBytes))
+	}
+	if len(processed.OriginalBytes) != 0 {
+		t.Fatalf("OriginalBytes should not be retained, got %d bytes", len(processed.OriginalBytes))
 	}
 }
 

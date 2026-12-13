@@ -1,12 +1,24 @@
 package v1
 
-import "oneimg/backend/services"
+import (
+	"context"
+	"mime/multipart"
+
+	"oneimg/backend/services"
+)
 
 type Server struct {
-	services *services.Services
-	limiter  *rateLimiter
+	services      *services.Services
+	limiter       *rateLimiter
+	importLimiter *services.ImportLimiter
+	downloadImage func(context.Context, string, int64) (*multipart.FileHeader, func(), error)
 }
 
-func NewServer(services *services.Services) *Server {
-	return &Server{services: services, limiter: newRateLimiter()}
+func NewServer(svc *services.Services) *Server {
+	return &Server{
+		services:      svc,
+		limiter:       newRateLimiter(),
+		importLimiter: services.NewImportLimiter(services.DefaultImportGlobalLimit, services.DefaultImportPerUserLimit),
+		downloadImage: services.DownloadRemoteImage,
+	}
 }

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"oneimg/backend/middlewares"
 	"oneimg/backend/models"
 	"oneimg/backend/services"
 
@@ -122,7 +123,7 @@ func (s *Server) register(c *gin.Context) {
 		writeProblem(c, http.StatusUnprocessableEntity, "validation_error", "用户名长度必须为 3-50 个字符")
 		return
 	case errors.Is(err, services.ErrPasswordInvalid):
-		writeProblem(c, http.StatusUnprocessableEntity, "validation_error", "密码长度必须为 6-100 个字符")
+		writeProblem(c, http.StatusUnprocessableEntity, "validation_error", "密码长度必须为 6-72 个字节")
 		return
 	case errors.Is(err, services.ErrUsernameConflict):
 		writeProblem(c, http.StatusConflict, "username_conflict", "用户名已存在")
@@ -202,7 +203,7 @@ func (s *Server) updateMe(c *gin.Context) {
 		writeProblem(c, http.StatusUnprocessableEntity, "validation_error", "用户名长度必须为 3-50 个字符")
 		return
 	case errors.Is(err, services.ErrPasswordInvalid):
-		writeProblem(c, http.StatusUnprocessableEntity, "validation_error", "密码长度必须为 6-100 个字符")
+		writeProblem(c, http.StatusUnprocessableEntity, "validation_error", "密码长度必须为 6-72 个字节")
 		return
 	case errors.Is(err, services.ErrUsernameConflict):
 		writeProblem(c, http.StatusConflict, "username_conflict", "用户名已存在")
@@ -225,11 +226,13 @@ func (s *Server) updateMe(c *gin.Context) {
 
 func (s *Server) saveSession(c *gin.Context, user *models.User) error {
 	session := sessions.Default(c)
+	session.Clear()
 	session.Set("user_id", user.ID)
 	session.Set("user_role", user.Role)
 	session.Set("username", user.Username)
 	session.Set("logged_in", true)
 	session.Set("auth_version", user.AuthVersion)
+	middlewares.RegenerateSession(session)
 	session.Options(sessions.Options{MaxAge: 24 * 60 * 60, HttpOnly: true,
 		Secure:   strings.HasPrefix(strings.ToLower(s.services.Config.AppURL), "https://"),
 		SameSite: http.SameSiteStrictMode, Path: "/"})

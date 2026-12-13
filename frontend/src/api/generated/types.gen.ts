@@ -269,6 +269,16 @@ export type BatchImageTagsRequest = {
 };
 
 export type StorageRequest = {
+    name: string;
+    type: 'default' | 's3' | 'r2' | 'ftp' | 'webdav';
+    /**
+     * OneImg 配置的逻辑配额，0 表示无限制；超出 int64 返回 422 validation_error
+     */
+    capacity_bytes: number;
+    config: StorageConfig;
+};
+
+export type StorageConnectionTestRequest = {
     id?: number;
     name: string;
     type: 'default' | 's3' | 'r2' | 'ftp' | 'webdav';
@@ -385,6 +395,8 @@ export type Tag2 = {
 };
 
 export type Storage = StorageRequest;
+
+export type StorageConnectionTest = StorageConnectionTestRequest;
 
 export type GetPublicConfigData = {
     body?: never;
@@ -1550,7 +1562,7 @@ export type EnableStorageBucketResponses = {
 export type EnableStorageBucketResponse = EnableStorageBucketResponses[keyof EnableStorageBucketResponses];
 
 export type TestStorageConnectionData = {
-    body: Storage;
+    body: StorageConnectionTest;
     path?: never;
     query?: never;
     url: '/storage-connection-tests';

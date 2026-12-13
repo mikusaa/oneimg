@@ -5,14 +5,27 @@ export const isPasskeyCancellation = (error: unknown) => {
   return name === 'NotAllowedError' || name === 'AbortError' || value?.code === 'ERROR_CEREMONY_ABORTED'
 }
 
-/** 登录后返回的站内地址；只接受以单个 / 开头的路径，避免跳到其他网站 */
+/** 登录后返回的站内地址；只接受以单个 / 开头的同源路径，避免跳到其他网站 */
 export const safeRedirect = (value: unknown) => {
-  if (typeof value !== 'string' || !value.startsWith('/') || value.startsWith('//') || value.includes('\\')) return '/'
-  if (value.startsWith('/login') || value.startsWith('/register')) return '/'
-  return value
+  if (typeof value !== 'string') return '/'
+  if (!value.startsWith('/') || value.startsWith('//') || value.includes('\\') || /[\u0000-\u001f\u007f]/.test(value)) {
+    return '/'
+  }
+  const baseOrigin = typeof window !== 'undefined' && window.location?.origin ? window.location.origin : 'http://localhost'
+  let parsed: URL
+  try {
+    parsed = new URL(value, baseOrigin)
+  } catch {
+    return '/'
+  }
+  if (parsed.origin !== baseOrigin || !parsed.pathname.startsWith('/') || parsed.pathname.startsWith('//')) return '/'
+  if (parsed.pathname === '/login' || parsed.pathname.startsWith('/login/') || parsed.pathname === '/register' || parsed.pathname.startsWith('/register/')) {
+    return '/'
+  }
+  return parsed.pathname + parsed.search + parsed.hash
 }
 
-/** 与后端一致：用户名 3–50 个字符，密码 6–100 个字符 */
+/** 与后端一致：用户名 3–50 个字符，密码 6–72 个字节 */
 export const usernameError = (value: string) => {
   const length = [...value.trim()].length
   if (!length) return '请填写用户名'
@@ -23,5 +36,5 @@ export const usernameError = (value: string) => {
 export const passwordError = (value: string) => {
   if (!value) return '请填写密码'
   const bytes = new TextEncoder().encode(value).length
-  return bytes < 6 || bytes > 100 ? '密码需要 6–100 个字符（中文等每字按 3 个计）' : ''
+  return bytes < 6 || bytes > 72 ? '密码需要 6–72 个字节（中文等每字按 3 个字节计）' : ''
 }

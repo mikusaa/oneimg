@@ -58,7 +58,7 @@ const submit = async () => {
         <UiInput id="user-create-name" v-model="form.username" maxlength="50" autocomplete="off" :invalid="!!errors.username" />
       </UiField>
       <UiField label="初始密码" for="user-create-password" hint="至少 6 位。新用户首次登录后可以在账户设置里修改" :error="errors.password">
-        <UiPasswordInput id="user-create-password" v-model="form.password" maxlength="100" autocomplete="new-password" :invalid="!!errors.password" />
+        <UiPasswordInput id="user-create-password" v-model="form.password" maxlength="72" autocomplete="new-password" :invalid="!!errors.password" />
       </UiField>
       <UiField label="角色">
         <UiSegmented v-model="form.role" :options="roleOptions" aria-label="角色" class="self-start" />

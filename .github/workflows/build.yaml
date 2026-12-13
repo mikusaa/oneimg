@@ -10,7 +10,6 @@ on:
 
 permissions:
   contents: read
-  packages: write
 
 concurrency:
   group: ghcr-${{ github.ref }}
@@ -21,28 +20,27 @@ env:
   IMAGE_NAME: ${{ github.repository }}
 
 jobs:
-  build:
-    name: 构建并推送多架构镜像
-    runs-on: ubuntu-latest
-    # 正常 17–28 分钟；QEMU 挂起时尽早失败，而不是等到 6 小时上限
-    timeout-minutes: 60
-    services:
-      postgres:
-        image: postgres:17.11
-        env:
-          POSTGRES_DB: oneimg_test
-          POSTGRES_PASSWORD: oneimg-ci-test-only
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d oneimg_test"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 20
-
+  verify:
+    name: 校验与安全回归
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
     steps:
       - name: 检出代码
         uses: actions/checkout@v4
+
+      - name: 配置 Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.10'
+
+      - name: Go 格式检查
+        run: |
+          unformatted="$(git ls-files -z '*.go' | xargs -0 gofmt -l)"
+          if [ -n "$unformatted" ]; then
+            echo "以下文件需要运行 gofmt -w："
+            echo "$unformatted"
+            exit 1
+          fi
 
       - name: 配置 Node.js
         uses: actions/setup-node@v4
@@ -61,18 +59,93 @@ jobs:
           pnpm run openapi:check
           pnpm run build
 
+      - name: 后端和竞态回归
+        run: |
+          go test ./...
+          go test -race ./...
+          go vet ./...
+
+      - name: 浏览器安全回归
+        working-directory: frontend
+        run: |
+          pnpm exec playwright install --with-deps chromium firefox webkit
+          pnpm run test:security
+
+  postgres:
+    name: PostgreSQL ${{ matrix.postgres }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        postgres: ['16', '17', '18']
+    services:
+      postgres:
+        image: postgres:${{ matrix.postgres }}
+        env:
+          POSTGRES_DB: oneimg_test
+          POSTGRES_PASSWORD: oneimg-ci-test-only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d oneimg_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      ONEIMG_TEST_POSTGRES_URL: postgres://postgres:oneimg-ci-test-only@127.0.0.1:5432/oneimg_test?sslmode=disable
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
       - name: 配置 Go
         uses: actions/setup-go@v5
         with:
           go-version: '1.26.10'
 
-      - name: 后端测试
+      - name: 配置 Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: 配置 pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: 锁定依赖、接口契约和前端
+        working-directory: frontend
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run openapi:check
+          pnpm run build
+
+      - name: PostgreSQL 回归测试
         run: go test ./...
 
-      - name: PostgreSQL 17 发布构建门禁
-        env:
-          ONEIMG_TEST_POSTGRES_URL: postgres://postgres:oneimg-ci-test-only@127.0.0.1:5432/oneimg_test?sslmode=disable
-        run: go test ./...
+      - name: PostgreSQL 17 竞态检查
+        if: matrix.postgres == '17'
+        run: go test -race ./...
+
+      - name: PostgreSQL 17 三浏览器回归
+        if: matrix.postgres == '17'
+        working-directory: frontend
+        run: |
+          pnpm exec playwright install --with-deps chromium firefox webkit
+          pnpm run test:security
+
+  publish:
+    name: 构建并推送多架构镜像
+    needs: [verify, postgres]
+    runs-on: ubuntu-latest
+    # 正常 17–28 分钟；QEMU 挂起时尽早失败，而不是等到 6 小时上限
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
 
       - name: 配置 QEMU
         uses: docker/setup-qemu-action@v3
@@ -93,7 +166,7 @@ jobs:
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           tags: |
-            type=raw,value=latest
+            type=raw,value=latest,enable={{is_default_branch}}
             type=ref,event=tag
             type=sha,prefix=sha-
 

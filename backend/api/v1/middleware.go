@@ -293,6 +293,8 @@ func tokenServiceError(c *gin.Context, err error) {
 		writeProblem(c, http.StatusUnprocessableEntity, "validation_error", err.Error())
 	case errors.Is(err, services.ErrInvalidTokenExpiration):
 		writeProblem(c, http.StatusUnprocessableEntity, "validation_error", "过期时间只能是 30、90、365 天或永不过期")
+	case errors.Is(err, services.ErrTokenSecretRequired):
+		writeProblem(c, http.StatusServiceUnavailable, "config_secret_required", "服务器未配置 CONFIG_SECRET，无法创建个人 Token")
 	default:
 		writeProblem(c, http.StatusInternalServerError, "internal_error", "Token 操作失败")
 	}

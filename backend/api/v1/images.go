@@ -465,15 +465,15 @@ func (s *Server) importImage(c *gin.Context) {
 		writeProblem(c, http.StatusInternalServerError, "upload_options_failed", "读取上传限制失败")
 		return
 	}
-	ctx, release, err := images.AcquireProcessing(c.Request.Context())
+	principal, _ := principalFrom(c)
+	releaseImport, err := s.importLimiter.Acquire(principal.User.ID)
 	if err != nil {
 		c.Header("Retry-After", "2")
-		writeProblem(c, http.StatusServiceUnavailable, "image_processing_busy", "图像处理繁忙，请稍后重试")
+		writeProblem(c, http.StatusServiceUnavailable, "remote_import_busy", "远程导入并发繁忙，请稍后重试")
 		return
 	}
-	defer release()
-	c.Request = c.Request.WithContext(ctx)
-	header, err := services.DownloadRemoteImage(c.Request.Context(), input.URL, int64(setting.MaxFileSize))
+	defer releaseImport()
+	header, cleanup, err := s.downloadImage(c.Request.Context(), input.URL, int64(setting.MaxFileSize))
 	switch {
 	case errors.Is(err, services.ErrImportURLInvalid):
 		writeProblem(c, http.StatusUnprocessableEntity, "invalid_import_url", "只允许有效的 HTTP/HTTPS 图片 URL")
@@ -491,11 +491,11 @@ func (s *Server) importImage(c *gin.Context) {
 		writeProblem(c, http.StatusBadGateway, "remote_image_download_failed", "下载远端图片失败")
 		return
 	}
+	defer cleanup()
 	bucketID := 0
 	if input.BucketID != nil {
 		bucketID = *input.BucketID
 	}
-	principal, _ := principalFrom(c)
 	results, err := s.services.Uploads.UploadBatch(c, *principal.User, []*multipart.FileHeader{header}, bucketID, positiveUnique(input.TagIDs))
 	if errors.Is(err, services.ErrStorageDisabled) {
 		writeProblem(c, http.StatusConflict, "storage_disabled", "该存储已停用，不能上传新文件")
@@ -540,6 +540,8 @@ func uploadError(err error) (string, string, int) {
 		return "image_processing_busy", "图像处理繁忙，请稍后重试", http.StatusServiceUnavailable
 	case errors.Is(err, storageobject.ErrConflict):
 		return "storage_object_conflict", "对象名称冲突，请重试", http.StatusConflict
+	case errors.Is(err, services.ErrStorageCapacityExceeded):
+		return "storage_capacity_exceeded", "存储桶容量已满，无法保存文件", http.StatusConflict
 	case errors.Is(err, images.ErrFileTooLarge):
 		return "file_too_large", "文件超过实际字节大小限制", http.StatusUnprocessableEntity
 	default:

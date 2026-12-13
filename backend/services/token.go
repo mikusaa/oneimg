@@ -52,7 +52,7 @@ type CreatedToken struct {
 }
 
 func NewTokenService(db *gorm.DB, configSecret string) *TokenService {
-	return &TokenService{db: db, secret: []byte(configSecret), now: time.Now}
+	return &TokenService{db: db, secret: []byte(strings.TrimSpace(configSecret)), now: time.Now}
 }
 
 func (s *TokenService) List(userID int) ([]models.PersonalAccessToken, error) {
@@ -62,6 +62,9 @@ func (s *TokenService) List(userID int) ([]models.PersonalAccessToken, error) {
 }
 
 func (s *TokenService) Create(userID int, input CreateTokenInput) (CreatedToken, error) {
+	if len(s.secret) == 0 {
+		return CreatedToken{}, ErrTokenSecretRequired
+	}
 	input.Name = strings.TrimSpace(input.Name)
 	if input.Name == "" || len([]rune(input.Name)) > 50 {
 		return CreatedToken{}, ErrInvalidTokenName
@@ -138,6 +141,9 @@ func (s *TokenService) Revoke(userID int, tokenID uint) error {
 }
 
 func (s *TokenService) Authenticate(plain string) (*models.PersonalAccessToken, *models.User, error) {
+	if len(s.secret) == 0 {
+		return nil, nil, ErrTokenSecretRequired
+	}
 	prefix, ok := parseTokenPrefix(plain)
 	if !ok {
 		return nil, nil, ErrInvalidToken
@@ -229,4 +235,5 @@ var (
 	ErrInvalidTokenScope      = errors.New("invalid token scope")
 	ErrTokenScopesRequired    = errors.New("at least one token scope is required")
 	ErrInvalidTokenExpiration = errors.New("invalid token expiration")
+	ErrTokenSecretRequired    = errors.New("CONFIG_SECRET is required for personal access tokens")
 )

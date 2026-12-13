@@ -11,8 +11,17 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+var settingGroupOrder = []string{"upload", "image", "security", "seo"}
+
 var settingGroupPermission = map[string]string{
 	"upload": "setting:upload", "image": "setting:image", "security": "setting:security", "seo": "setting:seo",
+}
+
+var settingGroupKeys = map[string][]string{
+	"upload":   {"default_storage", "default_path", "file_name", "max_file_size", "video_upload_enabled", "max_video_file_size", "allowed_types", "save_original_name", "cdn_domain"},
+	"image":    {"original_image", "save_webp", "thumbnail", "main_image_quality", "skip_compress_formats"},
+	"security": {"registration_enabled", "referer_white_enable", "referer_white_list"},
+	"seo":      {"seo_title", "seo_description", "seo_keywords", "seo_icp", "public_security", "seo_icon"},
 }
 
 type settingsPatchRequest struct {
@@ -53,19 +62,7 @@ func (s *Server) getSettings(c *gin.Context) {
 		writeProblem(c, http.StatusInternalServerError, "settings_read_failed", "读取设置失败")
 		return
 	}
-	all := settingsMap(item)
-	result := map[string]any{}
-	keys := map[string][]string{
-		"upload":   {"default_storage", "default_path", "file_name", "max_file_size", "video_upload_enabled", "max_video_file_size", "allowed_types", "save_original_name", "cdn_domain"},
-		"image":    {"original_image", "save_webp", "thumbnail", "main_image_quality", "skip_compress_formats"},
-		"security": {"registration_enabled", "referer_white_enable", "referer_white_list"},
-		"seo":      {"seo_title", "seo_description", "seo_keywords", "seo_icp", "public_security", "seo_icon"},
-	}
-	for _, group := range groups {
-		for _, key := range keys[group] {
-			result[key] = all[key]
-		}
-	}
+	result := settingsMapForGroups(item, groups)
 	result["groups"] = groups
 	writeData(c, http.StatusOK, result, nil)
 }
@@ -124,12 +121,12 @@ func (s *Server) patchSettings(c *gin.Context) {
 		writeProblem(c, http.StatusInternalServerError, "settings_update_failed", "更新设置失败，事务已回滚")
 		return
 	}
-	writeData(c, http.StatusOK, settingsMap(item), nil)
+	writeData(c, http.StatusOK, settingsMapForGroups(item, permittedSettingGroups(*user)), nil)
 }
 
 func requestedSettingGroups(c *gin.Context, user models.User) ([]string, bool) {
 	raw := strings.TrimSpace(c.Query("groups"))
-	requested := []string{"upload", "image", "security", "seo"}
+	requested := settingGroupOrder
 	if raw != "" {
 		requested = strings.Split(raw, ",")
 	}
@@ -161,6 +158,27 @@ func canAccessSettingGroup(user models.User, group string) bool {
 		return true
 	}
 	return user.Role == models.RoleAdmin && user.Permission.HasPermission(settingGroupPermission[group])
+}
+
+func permittedSettingGroups(user models.User) []string {
+	result := make([]string, 0, len(settingGroupOrder))
+	for _, group := range settingGroupOrder {
+		if canAccessSettingGroup(user, group) {
+			result = append(result, group)
+		}
+	}
+	return result
+}
+
+func settingsMapForGroups(item models.Settings, groups []string) map[string]any {
+	all := settingsMap(item)
+	result := make(map[string]any)
+	for _, group := range groups {
+		for _, key := range settingGroupKeys[group] {
+			result[key] = all[key]
+		}
+	}
+	return result
 }
 
 func (r settingsPatchRequest) groups() []string {

@@ -31,20 +31,38 @@ func AllowReadMethod(c *gin.Context) bool {
 	return false
 }
 
+func isSVGMedia(c *gin.Context, mime string) bool {
+	return isSVGMIME(mime) || strings.EqualFold(filepath.Ext(c.Request.URL.Path), ".svg")
+}
+
 func mediaHeaders(c *gin.Context, mime, storage string) {
-	if isSVGMIME(mime) || strings.EqualFold(filepath.Ext(c.Request.URL.Path), ".svg") {
+	mime = strings.TrimSpace(mime)
+	if isSVGMedia(c, mime) {
 		mime = "image/svg+xml"
 		svgHeaders(c.Writer.Header())
 		if _, wrapped := c.Writer.(*svgPolicyWriter); !wrapped {
 			c.Writer = &svgPolicyWriter{c.Writer}
 		}
 	} else {
-		c.Header("Cache-Control", "public, max-age=31536000")
+		if mime == "" {
+			mime = "application/octet-stream"
+		}
+		c.Header("X-Content-Type-Options", "nosniff")
 	}
 	c.Header("Content-Type", mime)
 	c.Header("X-Storage-Type", storage)
 	c.Header("Access-Control-Allow-Origin", "*")
 	c.Header("Access-Control-Expose-Headers", "Content-Range, Accept-Ranges, Content-Length")
+}
+
+func setPublicMediaCache(c *gin.Context, mime string) {
+	if isSVGMedia(c, mime) {
+		return
+	}
+	if _, wrapped := c.Writer.(*svgPolicyWriter); wrapped {
+		return
+	}
+	c.Header("Cache-Control", "public, max-age=31536000")
 }
 
 func isSVGMIME(mime string) bool {
@@ -133,13 +151,26 @@ func rangeError(c *gin.Context, size int64) {
 }
 
 func proxyR2File(c *gin.Context, key, mime string, _ int64, bucket models.Buckets, client *awss3.Client) {
-	proxyObject(c, key, mime, bucket, client, buckets.ConvertToR2Bucket(bucket.Config).R2Bucket)
+	cfg, err := buckets.ConvertToR2Bucket(bucket.Config)
+	if err != nil {
+		c.Header("X-Content-Type-Options", "nosniff")
+		c.Status(http.StatusInternalServerError)
+		return
+	}
+	proxyObject(c, key, mime, bucket, client, cfg.R2Bucket)
 }
 func proxyS3File(c *gin.Context, key, mime string, _ int64, bucket models.Buckets, client *awss3.Client) {
-	proxyObject(c, key, mime, bucket, client, buckets.ConvertToS3Bucket(bucket.Config).S3Bucket)
+	cfg, err := buckets.ConvertToS3Bucket(bucket.Config)
+	if err != nil {
+		c.Header("X-Content-Type-Options", "nosniff")
+		c.Status(http.StatusInternalServerError)
+		return
+	}
+	proxyObject(c, key, mime, bucket, client, cfg.S3Bucket)
 }
 
 func objectError(c *gin.Context, err error) {
+	c.Header("X-Content-Type-Options", "nosniff")
 	status := http.StatusBadGateway
 	var response *smithyhttp.ResponseError
 	if errors.As(err, &response) {
@@ -154,6 +185,7 @@ func objectError(c *gin.Context, err error) {
 func proxyObject(c *gin.Context, key, mime string, bucket models.Buckets, client *awss3.Client, name string) {
 	key = strings.TrimPrefix(key, "/")
 	if key == "" || name == "" {
+		c.Header("X-Content-Type-Options", "nosniff")
 		c.Status(http.StatusInternalServerError)
 		return
 	}
@@ -183,6 +215,7 @@ func proxyObject(c *gin.Context, key, mime string, bucket models.Buckets, client
 		return
 	}
 	if c.Request.Method == http.MethodHead {
+		setPublicMediaCache(c, mime)
 		c.Header("Content-Length", strconv.FormatInt(size, 10))
 		c.Status(http.StatusOK)
 		return
@@ -200,6 +233,7 @@ func proxyObject(c *gin.Context, key, mime string, bucket models.Buckets, client
 		return
 	}
 	defer resp.Body.Close()
+	setPublicMediaCache(c, mime)
 	if resp.ContentLength != nil {
 		c.Header("Content-Length", strconv.FormatInt(*resp.ContentLength, 10))
 	}
@@ -213,48 +247,85 @@ func proxyObject(c *gin.Context, key, mime string, bucket models.Buckets, client
 }
 
 func proxyWebDAVFile(c *gin.Context, path, mime string, _ int64, bucket models.Buckets) {
-	cfg := buckets.ConvertToWebDavBucket(bucket.Config)
-	if cfg.WebdavURL == "" {
+	cfg, err := buckets.ConvertToWebDavBucket(bucket.Config)
+	if err != nil || cfg.WebdavURL == "" {
+		c.Header("X-Content-Type-Options", "nosniff")
 		c.Status(http.StatusInternalServerError)
 		return
 	}
 	client := webdav.Client(webdav.Config{BaseURL: cfg.WebdavURL, Username: cfg.WebdavUser, Password: cfg.WebdavPass, Timeout: 30 * time.Second})
 	resp, err := client.WebDAVMedia(c.Request.Context(), path, c.Request.Method, requestedRange(c), c.GetHeader("If-Range"), c.GetHeader("If-None-Match"), c.GetHeader("If-Modified-Since"))
 	if err != nil {
+		c.Header("X-Content-Type-Options", "nosniff")
 		c.Status(http.StatusBadGateway)
 		return
 	}
 	defer resp.Body.Close()
+	writeWebDAVMediaResponse(c, resp, mime)
+}
+
+func writeWebDAVMediaResponse(c *gin.Context, resp *http.Response, mime string) {
 	if isSVGMIME(resp.Header.Get("Content-Type")) {
 		mime = "image/svg+xml"
 	}
-	mediaHeaders(c, mime, "webdav")
-	for _, key := range []string{"Content-Range", "Accept-Ranges", "ETag", "Last-Modified"} {
-		if value := resp.Header.Get(key); value != "" {
-			c.Header(key, value)
+	switch resp.StatusCode {
+	case http.StatusOK, http.StatusPartialContent, http.StatusNotModified:
+		mediaHeaders(c, mime, "webdav")
+		setPublicMediaCache(c, mime)
+		for _, key := range []string{"Content-Range", "Accept-Ranges", "ETag", "Last-Modified"} {
+			if value := resp.Header.Get(key); value != "" {
+				c.Header(key, value)
+			}
 		}
-	}
-	if resp.ContentLength >= 0 {
-		c.Header("Content-Length", strconv.FormatInt(resp.ContentLength, 10))
-	}
-	c.Status(resp.StatusCode)
-	if c.Request.Method != http.MethodHead {
-		_, _ = io.Copy(c.Writer, resp.Body)
+		if resp.ContentLength >= 0 {
+			c.Header("Content-Length", strconv.FormatInt(resp.ContentLength, 10))
+		}
+		c.Status(resp.StatusCode)
+		if c.Request.Method != http.MethodHead && resp.StatusCode != http.StatusNotModified {
+			_, _ = io.Copy(c.Writer, resp.Body)
+		}
+	default:
+		if isSVGMedia(c, mime) {
+			mediaHeaders(c, mime, "webdav")
+		} else {
+			c.Writer.Header().Del("Content-Type")
+			c.Writer.Header().Del("Cache-Control")
+			c.Header("X-Content-Type-Options", "nosniff")
+			c.Header("X-Storage-Type", "webdav")
+		}
+		status := http.StatusBadGateway
+		switch resp.StatusCode {
+		case http.StatusForbidden, http.StatusNotFound, http.StatusRequestedRangeNotSatisfiable:
+			status = resp.StatusCode
+		}
+		if status == http.StatusRequestedRangeNotSatisfiable {
+			if value := resp.Header.Get("Content-Range"); value != "" {
+				c.Header("Content-Range", value)
+			}
+		}
+		c.Status(status)
 	}
 }
 
 func proxyFTPFile(c *gin.Context, path, mime string, bucket models.Buckets) {
-	cfg := buckets.ConvertToFTPBucket(bucket.Config)
+	cfg, err := buckets.ConvertToFTPBucket(bucket.Config)
+	if err != nil {
+		c.Header("X-Content-Type-Options", "nosniff")
+		c.Status(http.StatusInternalServerError)
+		return
+	}
 	util := ftp.NewFTPUtil(ftp.FTPConfig{Context: c.Request.Context(), Host: cfg.FTPHost, Port: cfg.FTPPort, User: cfg.FTPUser, Password: cfg.FTPPass, Timeout: 30})
 	defer util.Close()
 	client, err := util.GetClient()
 	if err != nil {
+		c.Header("X-Content-Type-Options", "nosniff")
 		c.Status(http.StatusBadGateway)
 		return
 	}
 	path = cleanFTPPath(path)
 	size, err := client.FileSize(path)
 	if err != nil {
+		c.Header("X-Content-Type-Options", "nosniff")
 		c.Status(http.StatusBadGateway)
 		return
 	}
@@ -270,6 +341,7 @@ func proxyFTPFile(c *gin.Context, path, mime string, bucket models.Buckets) {
 		return
 	}
 	if c.Request.Method == http.MethodHead {
+		setPublicMediaCache(c, mime)
 		c.Header("Content-Length", strconv.FormatInt(size, 10))
 		c.Status(http.StatusOK)
 		return
@@ -289,6 +361,7 @@ func proxyFTPFile(c *gin.Context, path, mime string, bucket models.Buckets) {
 	stop := context.AfterFunc(c.Request.Context(), func() { _ = reader.SetDeadline(time.Now()) })
 	defer stop()
 	defer reader.Close()
+	setPublicMediaCache(c, mime)
 	c.Header("Content-Length", strconv.FormatInt(length, 10))
 	status := http.StatusOK
 	if partial {

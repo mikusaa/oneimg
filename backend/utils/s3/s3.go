@@ -25,14 +25,20 @@ func NewS3Client(setting models.Settings, buckets models.Buckets) (*s3.Client, e
 
 	switch buckets.Type {
 	case "s3":
-		storageConfig := utilsBuckets.ConvertToS3Bucket(buckets.Config)
+		storageConfig, err := utilsBuckets.ConvertToS3Bucket(buckets.Config)
+		if err != nil {
+			return nil, fmt.Errorf("解密 S3 存储配置失败: %w", err)
+		}
 		endpoint = storageConfig.S3Endpoint
 		bucket = storageConfig.S3Bucket
 		accessKey = storageConfig.S3AccessKey
 		secretKey = storageConfig.S3SecretKey
 		region = "us-east-1"
 	case "r2":
-		storageConfig := utilsBuckets.ConvertToR2Bucket(buckets.Config)
+		storageConfig, err := utilsBuckets.ConvertToR2Bucket(buckets.Config)
+		if err != nil {
+			return nil, fmt.Errorf("解密 R2 存储配置失败: %w", err)
+		}
 		endpoint = storageConfig.R2Endpoint
 		bucket = storageConfig.R2Bucket
 		accessKey = storageConfig.R2AccessKey

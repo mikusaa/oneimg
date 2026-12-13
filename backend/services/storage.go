@@ -189,7 +189,11 @@ func validateStorageInput(input StorageInput, allowDefault bool) (StorageInput, 
 			}
 			continue
 		}
-		if strings.TrimSpace(secureconfig.GetString(input.Config, key)) == "" {
+		val, err := secureconfig.GetStringValue(input.Config, key)
+		if err != nil {
+			return input, err
+		}
+		if strings.TrimSpace(val) == "" {
 			return input, ErrStorageConfigInvalid
 		}
 	}
@@ -478,9 +482,19 @@ func (s *StorageService) TestConnection(ctx context.Context, actor models.User, 
 		if err != nil {
 			return "", err
 		}
-		bucketName := utilsBuckets.ConvertToS3Bucket(bucket.Config).S3Bucket
+		var bucketName string
 		if bucket.Type == "r2" {
-			bucketName = utilsBuckets.ConvertToR2Bucket(bucket.Config).R2Bucket
+			cfg, err := utilsBuckets.ConvertToR2Bucket(bucket.Config)
+			if err != nil {
+				return "", err
+			}
+			bucketName = cfg.R2Bucket
+		} else {
+			cfg, err := utilsBuckets.ConvertToS3Bucket(bucket.Config)
+			if err != nil {
+				return "", err
+			}
+			bucketName = cfg.S3Bucket
 		}
 		key := ".oneimg-connection-test/" + uuid.NewString() + ".txt"
 		if _, err := client.PutObject(ctx, &awss3.PutObjectInput{Bucket: aws.String(bucketName), Key: aws.String(key), Body: bytes.NewReader([]byte("oneimg storage test"))}); err != nil {
@@ -491,7 +505,10 @@ func (s *StorageService) TestConnection(ctx context.Context, actor models.User, 
 		}
 		return "object write and delete succeeded", nil
 	case "ftp":
-		config := utilsBuckets.ConvertToFTPBucket(bucket.Config)
+		config, err := utilsBuckets.ConvertToFTPBucket(bucket.Config)
+		if err != nil {
+			return "", err
+		}
 		client := ftp.NewFTPUtil(ftp.FTPConfig{Host: config.FTPHost, Port: config.FTPPort, User: config.FTPUser, Password: config.FTPPass, Timeout: 10})
 		defer client.Close()
 		path := ".oneimg-connection-test-" + uuid.NewString() + ".txt"
@@ -503,7 +520,10 @@ func (s *StorageService) TestConnection(ctx context.Context, actor models.User, 
 		}
 		return "file write and delete succeeded", nil
 	case "webdav":
-		config := utilsBuckets.ConvertToWebDavBucket(bucket.Config)
+		config, err := utilsBuckets.ConvertToWebDavBucket(bucket.Config)
+		if err != nil {
+			return "", err
+		}
 		client := webdav.Client(webdav.Config{BaseURL: config.WebdavURL, Username: config.WebdavUser, Password: config.WebdavPass, Timeout: 10 * time.Second})
 		path := "/.oneimg-connection-test-" + uuid.NewString() + ".txt"
 		if err := client.WebDAVUpload(ctx, path, bytes.NewReader([]byte("oneimg storage test"))); err != nil {

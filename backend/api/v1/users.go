@@ -77,7 +77,8 @@ func (s *Server) createUser(c *gin.Context) {
 	if !bindJSON(c, &input) {
 		return
 	}
-	user, err := s.services.Users.Create(input.Username, input.Password, input.Role)
+	actor, _ := currentUser(c)
+	user, err := s.services.Users.Create(*actor, input.Username, input.Password, input.Role)
 	if handleUserError(c, err) {
 		return
 	}
@@ -98,7 +99,7 @@ func (s *Server) updateUser(c *gin.Context) {
 		return
 	}
 	actor, _ := currentUser(c)
-	user, err := s.services.Users.Update(actor.ID, id, input.Username, input.Role)
+	user, err := s.services.Users.Update(*actor, id, input.Username, input.Role)
 	if handleUserError(c, err) {
 		return
 	}
@@ -111,7 +112,7 @@ func (s *Server) deleteUser(c *gin.Context) {
 		return
 	}
 	actor, _ := currentUser(c)
-	if err := s.services.Users.Delete(actor.ID, id); handleUserError(c, err) {
+	if err := s.services.Users.Delete(*actor, id); handleUserError(c, err) {
 		return
 	}
 	writeNoContent(c)
@@ -130,7 +131,7 @@ func (s *Server) updateUserPermissions(c *gin.Context) {
 		return
 	}
 	actor, _ := currentUser(c)
-	user, err := s.services.Users.SetPermissions(actor.ID, id, models.Permission{Codes: input.Codes, Buckets: input.BucketIDs})
+	user, err := s.services.Users.SetPermissions(*actor, id, models.Permission{Codes: input.Codes, Buckets: input.BucketIDs})
 	if handleUserError(c, err) {
 		return
 	}
@@ -143,7 +144,7 @@ func (s *Server) resetUserPassword(c *gin.Context) {
 		return
 	}
 	actor, _ := currentUser(c)
-	password, err := s.services.Users.ResetPassword(actor.ID, id)
+	password, err := s.services.Users.ResetPassword(*actor, id)
 	if handleUserError(c, err) {
 		return
 	}
@@ -156,7 +157,7 @@ func (s *Server) revokeUserPasskeys(c *gin.Context) {
 		return
 	}
 	actor, _ := currentUser(c)
-	if err := s.services.Users.RevokePasskeys(actor.ID, id); handleUserError(c, err) {
+	if err := s.services.Users.RevokePasskeys(*actor, id); handleUserError(c, err) {
 		return
 	}
 	writeNoContent(c)
@@ -171,10 +172,12 @@ func handleUserError(c *gin.Context, err error) bool {
 		writeProblem(c, http.StatusNotFound, "user_not_found", "用户不存在")
 	case errors.Is(err, services.ErrProtectedUser):
 		writeProblem(c, http.StatusForbidden, "protected_user", "不能修改超级管理员或当前登录用户")
+	case errors.Is(err, services.ErrPermissionDenied):
+		writeProblem(c, http.StatusForbidden, "permission_denied", "权限不足，无法操作高于或超出自身权限的用户")
 	case errors.Is(err, services.ErrUsernameInvalid):
 		writeProblem(c, http.StatusUnprocessableEntity, "validation_error", "用户名长度必须为 3-50 个字符")
 	case errors.Is(err, services.ErrPasswordInvalid):
-		writeProblem(c, http.StatusUnprocessableEntity, "validation_error", "密码长度必须为 6-100 个字符")
+		writeProblem(c, http.StatusUnprocessableEntity, "validation_error", "密码长度必须为 6-72 个字节")
 	case errors.Is(err, services.ErrUserRoleInvalid):
 		writeProblem(c, http.StatusUnprocessableEntity, "validation_error", "角色必须是 1 或 3")
 	case errors.Is(err, services.ErrUsernameConflict):

@@ -2,13 +2,17 @@ name: Security
 on:
   pull_request:
   push:
-    branches: [main, 'codex/**']
+    branches: [main]
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: security-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   security:
     runs-on: ubuntu-26.04
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -16,7 +20,7 @@ jobs:
           go-version: '1.26.10'
       - name: Go 格式检查
         run: |
-          unformatted="$(gofmt -l $(git ls-files --cached --others --exclude-standard '*.go'))"
+          unformatted="$(git ls-files -z '*.go' | xargs -0 gofmt -l)"
           if [ -n "$unformatted" ]; then
             echo "以下文件需要运行 gofmt -w："
             echo "$unformatted"
@@ -47,6 +51,7 @@ jobs:
   postgres:
     name: PostgreSQL ${{ matrix.postgres }}
     runs-on: ubuntu-26.04
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:

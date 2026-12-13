@@ -17,7 +17,7 @@ ENTRYPOINT ["/app/imagebudgetprobe"]
 
 FROM ${FRONTEND_IMAGE} AS frontend
 
-FROM mcr.microsoft.com/playwright:v1.56.1-noble AS browsers
+FROM mcr.microsoft.com/playwright:v1.65.1-noble AS browsers
 COPY --from=frontend --chown=pwuser:pwuser /app/frontend /work/frontend
 WORKDIR /work/frontend
 USER pwuser
