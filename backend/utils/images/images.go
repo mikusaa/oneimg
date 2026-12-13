@@ -131,8 +131,15 @@ func (s *ImageService) ProcessImageContext(ctx context.Context, file io.Reader, 
 	if setting.AllowedTypes != "" && !slices.Contains(strings.Split(setting.AllowedTypes, ","), mime) {
 		return nil, ErrUnsupportedFormat
 	}
-	processed := &ProcessedImage{OriginalSize: int64(len(data)), CompressedBytes: data, Width: cfg.Width, Height: cfg.Height, Format: format, MimeType: mime}
-	if !animated {
+	processed := &ProcessedImage{OriginalSize: int64(len(data)), Width: cfg.Width, Height: cfg.Height, Format: format, MimeType: mime}
+	if animated {
+		stripped, err := StripMetadata(data, format)
+		if err != nil {
+			return nil, err
+		}
+		processed.CompressedBytes = stripped
+		data = nil
+	} else {
 		img, _, err := s.decodeBytes(data)
 		if err != nil {
 			return nil, err
@@ -177,27 +184,43 @@ func (s *ImageService) processMainImage(
 ) ([]byte, string, string, error) {
 	finalMimeType := normalizeMimeType(format, mimeType)
 
-	// 保存原图优先级最高：不转格式、不压缩。
+	// 保存原图优先级最高：不转格式、不压缩，无损剥离敏感元数据。
 	if setting.OriginalImage {
-		return fileBytes, format, finalMimeType, nil
+		stripped, err := StripMetadata(fileBytes, format)
+		if err != nil {
+			return nil, "", "", err
+		}
+		return stripped, format, finalMimeType, nil
 	}
 
-	// 命中跳过格式时，主图保持原文件；缩略图仍按后续流程单独生成。
+	// 命中跳过格式时，主图保持原格式并无损剥离敏感元数据；缩略图仍按后续流程单独生成。
 	if s.shouldSkipCompression(format, finalMimeType, setting.SkipCompressFormat) {
-		return fileBytes, format, finalMimeType, nil
+		stripped, err := StripMetadata(fileBytes, format)
+		if err != nil {
+			return nil, "", "", err
+		}
+		return stripped, format, finalMimeType, nil
 	}
 
-	// 未开启 WebP 时保持原始主图；缩略图仍由独立流程生成。
+	// 未开启 WebP 时保持原格式并无损剥离敏感元数据；缩略图仍由独立流程生成。
 	if !setting.SaveWebp {
-		return fileBytes, format, finalMimeType, nil
+		stripped, err := StripMetadata(fileBytes, format)
+		if err != nil {
+			return nil, "", "", err
+		}
+		return stripped, format, finalMimeType, nil
 	}
 
 	webpData, err := s.convertToWebP(img, normalizeMainImageQuality(setting.MainImageQuality))
 	if err != nil {
 		return nil, "", "", fmt.Errorf("convert to webp: %w", err)
 	}
-	if !shouldUseWebP(fileBytes, webpData) {
-		return fileBytes, format, finalMimeType, nil
+	stripped, err := StripMetadata(fileBytes, format)
+	if err != nil {
+		return nil, "", "", err
+	}
+	if !shouldUseWebP(stripped, webpData) {
+		return stripped, format, finalMimeType, nil
 	}
 	return webpData, "webp", "image/webp", nil
 }
