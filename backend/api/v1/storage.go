@@ -140,7 +140,7 @@ func (s *Server) deleteStorage(c *gin.Context) {
 		writeProblem(c, http.StatusUnprocessableEntity, "invalid_query_parameter", "purge_objects 只能是 true 或 false")
 		return
 	}
-	ctx, cancel := context.WithTimeout(c.Request.Context(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Minute)
 	defer cancel()
 	if err := s.svc(c).Storage.Delete(ctx, id, purgeObjects); handleStorageError(c, err) {
 		return
@@ -261,8 +261,10 @@ func handleStorageError(c *gin.Context, err error) bool {
 		writeProblem(c, http.StatusConflict, "storage_is_upload_default", "该存储是当前系统默认存储，请先在存储页切换默认存储后再删除或停用")
 	case errors.Is(err, services.ErrStorageTypeInvalid), errors.Is(err, services.ErrStorageConfigInvalid), errors.Is(err, services.ErrStorageCapacity):
 		writeProblem(c, http.StatusUnprocessableEntity, "validation_error", "存储配置无效")
+	case errors.Is(err, context.DeadlineExceeded):
+		writeProblem(c, http.StatusGatewayTimeout, "storage_delete_timeout", "存储清理超时，已完成批次的清理结果已保存，可重试删除操作继续完成")
 	case errors.Is(err, services.ErrStorageDelete):
-		writeProblem(c, http.StatusBadGateway, "storage_delete_failed", "物理文件删除失败，存储桶和数据库记录已保留")
+		writeProblem(c, http.StatusBadGateway, "storage_delete_failed", "物理文件删除失败，已完成批次的清理结果已保存，剩余记录和存储桶已保留，可重试删除操作")
 	case errors.Is(err, gorm.ErrDuplicatedKey):
 		writeProblem(c, http.StatusConflict, "storage_name_conflict", "存储桶名称已存在")
 	default:

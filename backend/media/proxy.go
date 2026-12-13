@@ -6,17 +6,13 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
 
 	"oneimg/backend/config"
 	"oneimg/backend/database"
 	"oneimg/backend/models"
-	"oneimg/backend/utils/ftp"
-	"oneimg/backend/utils/s3"
+	"oneimg/backend/storage"
 	"oneimg/backend/utils/settings"
-	"oneimg/backend/utils/storageobject"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -54,31 +50,25 @@ func ImageProxy(c *gin.Context) bool {
 	if !AllowReadMethod(c) {
 		return true
 	}
-	// 获取并清理路径
 	cleanPath := c.Request.URL.Path
 	if cleanPath == "" || cleanPath == "/" {
-		// 根路径不应由图片代理处理，由 NoRoute 后续逻辑处理
 		return false
 	}
 
-	// 获取数据库实例
 	db := database.GetDB()
 	if db == nil || db.DB == nil {
 		return false
 	}
 
-	// 查询图片信息
 	ctx := c.Request.Context()
 	queryDB := db.DB.WithContext(ctx)
 	imageModel, found, err := lookupImageByPath(queryDB, cleanPath)
 	if err != nil || !found {
-		// 图片不存在，直接返回，交给 NoRoute 后续逻辑处理（如渲染 SPA）
 		return false
 	}
 
 	c.Header("X-Content-Type-Options", "nosniff")
 
-	// 获取配置信息
 	setting, setErr := settings.GetSettingsContext(ctx)
 	if setErr != nil {
 		log.Printf("媒体代理获取系统配置失败: %v", setErr)
@@ -86,21 +76,17 @@ func ImageProxy(c *gin.Context) bool {
 		return true
 	}
 
-	// 检查是否开启来源白名单
 	if setting.RefererWhiteEnable && setting.RefererWhiteList != "" {
-		// 校验Referer白名单
 		if !checkReferer(c.Request.Referer(), setting.RefererWhiteList, GetSelfDomain(c)) {
 			c.JSON(http.StatusForbidden, mediaError(http.StatusForbidden, "来源非法"))
 			return true
 		}
 	}
 
-	// 校验图片元信息
 	if imageModel.Width == 0 && imageModel.Height == 0 && !strings.HasPrefix(imageModel.MimeType, "video/") {
 		log.Printf("图片[%s]元信息不完整（宽高为0），继续代理访问", cleanPath)
 	}
 
-	// 获取存储配置
 	var bucket models.Buckets
 	if err := queryDB.Where("id = ?", imageModel.BucketId).First(&bucket).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -115,7 +101,6 @@ func ImageProxy(c *gin.Context) bool {
 	var imageUrl string
 	mimeType := imageModel.MimeType
 	isThumbnail := imageModel.Thumbnail == cleanPath
-	// 判断当前访问的是缩略图还是原图
 	if isThumbnail {
 		imageUrl = imageModel.Thumbnail
 		mimeType = "image/webp"
@@ -127,102 +112,28 @@ func ImageProxy(c *gin.Context) bool {
 		mediaHeaders(c, mimeType, imageModel.Storage)
 	}
 
-	switch imageModel.Storage {
-	case "default":
-		proxyLocalFile(c, imageUrl, mimeType)
-
-	case "webdav":
-		proxyWebDAVFile(c, imageUrl, mimeType, imageModel.FileSize, bucket)
-	case "r2":
-		// 初始化S3客户端
-		s3Client, err := s3.NewS3Client(setting, bucket)
-		if err != nil {
-			log.Printf("媒体代理 R2 客户端初始化失败: %v", err)
-			c.JSON(http.StatusInternalServerError, mediaError(http.StatusInternalServerError, "R2 客户端初始化失败"))
+	openBucket := bucket
+	openBucket.Type = imageModel.Storage
+	store, err := storage.DefaultFactory.Open(openBucket)
+	if err != nil {
+		if errors.Is(err, storage.ErrUnsupportedStorageType) {
+			c.JSON(http.StatusUnprocessableEntity, mediaError(http.StatusUnprocessableEntity, "不支持的存储类型"))
 			return true
 		}
-		proxyR2File(c, imageUrl, mimeType, imageModel.FileSize, bucket, s3Client)
-
-	case "s3":
-		// 初始化S3客户端
-		s3Client, err := s3.NewS3Client(setting, bucket)
-		if err != nil {
-			log.Printf("媒体代理 S3 客户端初始化失败: %v", err)
-			c.JSON(http.StatusInternalServerError, mediaError(http.StatusInternalServerError, "S3 客户端初始化失败"))
-			return true
-		}
-		// 代理S3/R2文件
-		proxyS3File(c, imageUrl, mimeType, imageModel.FileSize, bucket, s3Client)
-
-	case "ftp":
-		proxyFTPFile(c, imageUrl, mimeType, bucket)
-
-	default:
-		c.JSON(http.StatusUnprocessableEntity, mediaError(http.StatusUnprocessableEntity, "不支持的存储类型"))
+		log.Printf("媒体代理存储客户端初始化失败 (%s): %v", imageModel.Storage, err)
+		c.JSON(http.StatusInternalServerError, mediaError(http.StatusInternalServerError, "存储客户端初始化失败"))
+		return true
 	}
+	defer store.Close()
 
+	serveMediaStore(c, store, imageUrl, mimeType)
 	return true
 }
 
-// proxyLocalFile 本地文件代理
 func proxyLocalFile(c *gin.Context, realPath string, mimeType string) {
-	mediaHeaders(c, mimeType, "default")
-	if c.Request.Method == http.MethodHead || (c.GetHeader("Range") != "" && requestedRange(c) == "") {
-		c.Request.Header.Del("Range")
-	}
-	fullPath := localProxyPath(realPath)
-	// 去除第一个/和\
-	fullPath = strings.TrimPrefix(fullPath, "/")
-	fullPath = strings.TrimPrefix(fullPath, "\\")
-
-	file, err := os.Open(fullPath)
-	if os.IsNotExist(err) {
-		c.JSON(http.StatusNotFound, mediaError(http.StatusNotFound, "文件不存在"))
-		return
-	} else if os.IsPermission(err) {
-		c.JSON(http.StatusForbidden, mediaError(http.StatusForbidden, "文件不可访问"))
-		return
-	} else if err != nil {
-		c.JSON(http.StatusInternalServerError, mediaError(http.StatusInternalServerError, "文件状态验证失败"))
-		return
-	}
-	defer file.Close()
-
-	fileInfo, err := file.Stat()
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, mediaError(http.StatusInternalServerError, "文件状态验证失败"))
-		return
-	}
-
-	if fileInfo.IsDir() {
-		c.JSON(http.StatusForbidden, mediaError(http.StatusForbidden, "文件不可访问"))
-		return
-	}
-
-	if _, _, _, err := singleRange(requestedRange(c), fileInfo.Size()); err != nil {
-		rangeError(c, fileInfo.Size())
-		return
-	}
-	setPublicMediaCache(c, mimeType)
-	// 流式传输
-	http.ServeContent(c.Writer, c.Request, fileInfo.Name(), fileInfo.ModTime(), file)
+	serveMediaStore(c, storage.NewLocalStore(), realPath, mimeType)
 }
 
-func localProxyPath(realPath string) string {
-	return storageobject.LocalPath(realPath)
-}
-
-func isThumbnailPath(path string) bool {
-	cleanPath := strings.TrimPrefix(filepath.ToSlash(filepath.Clean(path)), "/")
-	return strings.HasPrefix(cleanPath, "thumbnails/") || strings.Contains(cleanPath, "/thumbnails/")
-}
-
-// 辅助函数
-func cleanFTPPath(path string) string {
-	return ftp.ObjectPath(path)
-}
-
-// 辅助函数，校验来源
 func checkReferer(referer string, whiteList string, selfDomain string) bool {
 	if referer == "" {
 		return true
@@ -269,7 +180,6 @@ func extractDomainFromReferer(referer string) (string, error) {
 		referer = "http://" + referer
 	}
 
-	// 解析URL
 	parsedURL, err := url.Parse(referer)
 	if err != nil {
 		return "", err
@@ -283,7 +193,6 @@ func extractDomainFromReferer(referer string) (string, error) {
 	return host, nil
 }
 
-// 辅助函数，获取本站域名
 func GetSelfDomain(c *gin.Context) string {
 	if config.App != nil {
 		if appURL := strings.TrimSpace(config.App.AppURL); appURL != "" {
