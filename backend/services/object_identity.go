@@ -2,6 +2,7 @@ package services
 
 import (
 	"errors"
+	"net"
 	"net/url"
 	"path"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 
 	"gorm.io/gorm"
 	"oneimg/backend/models"
+	"oneimg/backend/storage"
 	"oneimg/backend/utils/ftp"
 	"oneimg/backend/utils/secureconfig"
 	"oneimg/backend/utils/storageobject"
@@ -104,63 +106,12 @@ func lockObjects(keys []string) func() {
 	}
 }
 
-func localObjectPath(value string) string {
-	return storageobject.LocalPath(value)
-}
-
 func physicalIdentity(bucket models.Buckets, key string) (string, error) {
-	if bucket.Type == "default" {
-		full, err := filepath.Abs(localObjectPath(key))
-		return "local:" + full, err
-	}
-	get := func(key string) string { return secureconfig.GetString(bucket.Config, key) }
-	if bucket.Type == "s3" || bucket.Type == "r2" {
-		prefix := bucket.Type
-		endpoint, err := normalizedPhysicalEndpoint(get(prefix + "_endpoint"))
-		if err != nil || get(prefix+"_bucket") == "" {
-			return "", errors.New("unknown physical bucket identity")
-		}
-		return "object:" + endpoint + "/" + get(prefix+"_bucket") + "/" + strings.TrimPrefix(key, "/"), nil
-	}
-	if bucket.Type == "webdav" {
-		u, err := url.Parse(get("webdav_url"))
-		if err != nil {
-			return "", err
-		}
-		endpoint, err := normalizedPhysicalEndpoint(u.Scheme + "://" + u.Host)
-		if err != nil {
-			return "", err
-		}
-		return "webdav:" + endpoint + path.Clean("/"+strings.Trim(u.Path, "/")+"/"+strings.ReplaceAll(key, "\\", "/")), nil
-	}
-	if bucket.Type == "ftp" {
-		host := strings.ToLower(get("ftp_host"))
-		port := secureconfig.GetInt(bucket.Config, "ftp_port")
-		if port == 0 {
-			port = 21
-		}
-		if host == "" {
-			return "", errors.New("unknown FTP identity")
-		}
-		// Ignore account identity conservatively: different accounts may expose the same filesystem.
-		return "ftp:" + host + ":" + strconv.Itoa(port) + "/" + ftp.ObjectPath(key), nil
-	}
-	return "", errors.New("unsupported physical identity")
+	return storage.PhysicalIdentity(bucket, key)
 }
 
 func normalizedPhysicalEndpoint(raw string) (string, error) {
-	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
-		return "", errors.New("invalid physical endpoint")
-	}
-	host := strings.ToLower(u.Host)
-	if (u.Scheme == "http" && u.Port() == "80") || (u.Scheme == "https" && u.Port() == "443") {
-		host = strings.ToLower(u.Hostname())
-		if strings.Contains(host, ":") {
-			host = "[" + host + "]"
-		}
-	}
-	return u.Scheme + "://" + host + strings.TrimRight(u.EscapedPath(), "/"), nil
+	return storage.NormalizedPhysicalEndpoint(raw)
 }
 
 func imageObjectKeys(image models.Image, bucket models.Buckets) ([]string, error) {
@@ -231,7 +182,7 @@ func bucketPhysicalNamespace(bucket models.Buckets) (physicalNamespace, error) {
 		}, nil
 	}
 	if bucket.Type == "ftp" {
-		host := strings.ToLower(get("ftp_host"))
+		host := strings.ToLower(strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(get("ftp_host")), "["), "]"))
 		port := secureconfig.GetInt(bucket.Config, "ftp_port")
 		if port == 0 {
 			port = 21
@@ -239,7 +190,7 @@ func bucketPhysicalNamespace(bucket models.Buckets) (physicalNamespace, error) {
 		if host == "" {
 			return physicalNamespace{}, errors.New("unknown FTP identity")
 		}
-		return physicalNamespace{family: "ftp", endpoint: host + ":" + strconv.Itoa(port)}, nil
+		return physicalNamespace{family: "ftp", endpoint: net.JoinHostPort(host, strconv.Itoa(port))}, nil
 	}
 	return physicalNamespace{}, errors.New("unsupported physical identity")
 }
@@ -269,13 +220,16 @@ func candidateColumnValues(targetNS physicalNamespace, targetRaw string, ownerNS
 	}
 	switch targetNS.family {
 	case "default":
-		clean := filepath.ToSlash(localObjectPath(targetRaw))
-		add(clean)
-		add("/" + clean)
-		if strings.HasPrefix(clean, "data/thumbnails/") {
-			thumbRel := strings.TrimPrefix(clean, "data/")
-			add(thumbRel)
-			add("/" + thumbRel)
+		rel, err := storageobject.SafeLocalPath(targetRaw)
+		if err == nil {
+			clean := filepath.ToSlash(rel)
+			add(clean)
+			add("/" + clean)
+			if strings.HasPrefix(clean, "data/thumbnails/") {
+				thumbRel := strings.TrimPrefix(clean, "data/")
+				add(thumbRel)
+				add("/" + thumbRel)
+			}
 		}
 		add(targetRaw)
 	case "object":

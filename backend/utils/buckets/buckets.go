@@ -3,6 +3,8 @@ package buckets
 // 存储配置转换
 
 import (
+	"strings"
+
 	"oneimg/backend/models"
 	"oneimg/backend/utils/secureconfig"
 )
@@ -25,11 +27,16 @@ func ConvertToS3Bucket(config map[string]any) (models.S3Bucket, error) {
 	if err != nil {
 		return models.S3Bucket{}, err
 	}
+	region, err := secureconfig.GetStringValue(config, "s3_region")
+	if err != nil {
+		return models.S3Bucket{}, err
+	}
 	return models.S3Bucket{
 		S3Endpoint:  endpoint,
 		S3AccessKey: accessKey,
 		S3SecretKey: secretKey,
 		S3Bucket:    bucket,
+		S3Region:    strings.TrimSpace(region),
 	}, nil
 }
 
@@ -51,11 +58,16 @@ func ConvertToR2Bucket(config map[string]any) (models.R2Bucket, error) {
 	if err != nil {
 		return models.R2Bucket{}, err
 	}
+	region, err := secureconfig.GetStringValue(config, "r2_region")
+	if err != nil {
+		return models.R2Bucket{}, err
+	}
 	return models.R2Bucket{
 		R2Endpoint:  endpoint,
 		R2AccessKey: accessKey,
 		R2SecretKey: secretKey,
 		R2Bucket:    bucket,
+		R2Region:    strings.TrimSpace(region),
 	}, nil
 }
 
@@ -106,22 +118,30 @@ func ConvertToWebDavBucket(config map[string]any) (models.WebDavBucket, error) {
 
 // S3BucketToMap 将S3Bucket转换为map
 func S3BucketToMap(s3 models.S3Bucket) map[string]any {
-	return map[string]any{
+	m := map[string]any{
 		"s3_endpoint":   s3.S3Endpoint,
 		"s3_access_key": s3.S3AccessKey,
 		"s3_secret_key": s3.S3SecretKey,
 		"s3_bucket":     s3.S3Bucket,
 	}
+	if s3.S3Region != "" {
+		m["s3_region"] = s3.S3Region
+	}
+	return m
 }
 
 // R2BucketToMap 将R2Bucket转换为map
 func R2BucketToMap(r2 models.R2Bucket) map[string]any {
-	return map[string]any{
+	m := map[string]any{
 		"r2_endpoint":   r2.R2Endpoint,
 		"r2_access_key": r2.R2AccessKey,
 		"r2_secret_key": r2.R2SecretKey,
 		"r2_bucket":     r2.R2Bucket,
 	}
+	if r2.R2Region != "" {
+		m["r2_region"] = r2.R2Region
+	}
+	return m
 }
 
 // FTPBucketToMap 将FTPBucket转换为map

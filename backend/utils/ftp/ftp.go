@@ -6,12 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"net"
 	"net/textproto"
 	"oneimg/backend/utils/storageobject"
 	"path"
-	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,7 +19,35 @@ import (
 
 // FTP keys are relative to the login directory in every object lifecycle operation.
 func ObjectPath(key string) string {
-	return path.Clean(strings.TrimLeft(strings.ReplaceAll(key, "\\", "/"), "/"))
+	return path.Clean(strings.TrimLeft(strings.ReplaceAll(key, `\`, "/"), "/"))
+}
+
+// ValidateObjectPath rejects NUL bytes, empty/root keys, and any ".." path segment
+// before normalization, returning a login-relative POSIX path.
+func ValidateObjectPath(key string) (string, error) {
+	if strings.TrimSpace(key) == "" || strings.ContainsRune(key, 0) {
+		return "", storageobject.ErrInvalidPath
+	}
+	slashed := strings.ReplaceAll(key, `\`, "/")
+	for _, seg := range strings.Split(slashed, "/") {
+		if seg == ".." {
+			return "", storageobject.ErrInvalidPath
+		}
+	}
+	trimmed := strings.TrimLeft(slashed, "/")
+	if trimmed == "" {
+		return "", storageobject.ErrInvalidPath
+	}
+	clean := path.Clean(trimmed)
+	if clean == "" || clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
+		return "", storageobject.ErrInvalidPath
+	}
+	return clean, nil
+}
+
+func dialAddress(host string, port int) string {
+	trimmed := strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(host), "["), "]")
+	return net.JoinHostPort(trimmed, strconv.Itoa(port))
 }
 
 // FTPConfig FTP 配置结构体
@@ -31,18 +58,20 @@ type FTPConfig struct {
 	User     string          // 用户名
 	Password string          // 密码
 	Timeout  int             // 连接超时时间（秒，默认5）
-	// 新版库默认启用被动模式，无需手动配置
 }
 
 // FTP has no atomic create-if-absent. Fail closed when listing cannot establish absence.
-func (f *FTPUtil) UploadCreate(ctx context.Context, path string, body io.Reader) error {
+func (f *FTPUtil) UploadCreate(ctx context.Context, rawPath string, body io.Reader) error {
+	cleanPath, err := ValidateObjectPath(rawPath)
+	if err != nil {
+		return err
+	}
 	f.config.Context = ctx
 	client, err := f.GetClient()
 	if err != nil {
 		return err
 	}
-	path = ObjectPath(path)
-	dir := filepath.Dir(path)
+	dir := path.Dir(cleanPath)
 	if err := f.makeDirRecursive(client, dir); err != nil {
 		return err
 	}
@@ -50,12 +79,13 @@ func (f *FTPUtil) UploadCreate(ctx context.Context, path string, body io.Reader)
 	if err != nil {
 		return errors.New("cannot establish FTP object absence")
 	}
+	base := path.Base(cleanPath)
 	for _, entry := range entries {
-		if entry.Name == filepath.Base(path) {
+		if entry.Name == base {
 			return storageobject.ErrConflict
 		}
 	}
-	if err := client.Stor(path, body); err != nil {
+	if err := client.Stor(cleanPath, body); err != nil {
 		return storageobject.ErrOutcomeUncertain
 	}
 	return nil
@@ -71,7 +101,6 @@ type FTPUtil struct {
 
 // NewFTPUtil 初始化FTP工具类
 func NewFTPUtil(config FTPConfig) *FTPUtil {
-	// 设置默认值
 	if config.Port == 0 {
 		config.Port = 21
 	}
@@ -84,23 +113,25 @@ func NewFTPUtil(config FTPConfig) *FTPUtil {
 	}
 }
 
+// SetContext updates the request context used for subsequent dials/operations.
+func (f *FTPUtil) SetContext(ctx context.Context) {
+	f.config.Context = ctx
+}
+
 // GetClient 获取FTP客户端连接（复用已有连接，断开则重连）
 func (f *FTPUtil) GetClient() (*ftp.ServerConn, error) {
-	// 检查现有连接是否有效
 	if f.conn != nil {
-		// 发送NOOP命令检测连接是否存活
 		if err := f.conn.NoOp(); err == nil {
 			return f.conn, nil
 		}
-		// 连接失效，关闭旧连接
 		_ = f.conn.Quit()
 		f.conn = nil
+		f.controlConn = nil
+		f.connCtx = nil
 	}
 
-	// 构建连接地址
-	addr := fmt.Sprintf("%s:%d", f.config.Host, f.config.Port)
+	addr := dialAddress(f.config.Host, f.config.Port)
 
-	// 正确的连接创建方式（新版库）
 	requestCtx := f.config.Context
 	if requestCtx == nil {
 		requestCtx = context.Background()
@@ -125,15 +156,10 @@ func (f *FTPUtil) GetClient() (*ftp.ServerConn, error) {
 		return nil, fmt.Errorf("FTP连接失败: %w", err)
 	}
 
-	// 登录
 	if err := conn.Login(f.config.User, f.config.Password); err != nil {
 		_ = conn.Quit()
 		return nil, fmt.Errorf("FTP登录失败: %w", err)
 	}
-
-	// 🔥 新版库无需手动调用 EnterPassiveMode()，默认启用被动模式
-	// 如需强制主动模式（极少场景），可使用：
-	// conn.SetTransferMode(ftp.Active)
 
 	f.conn = conn
 	f.controlConn = controlConn
@@ -146,22 +172,22 @@ func (f *FTPUtil) GetClient() (*ftp.ServerConn, error) {
 // imgBytes: 图片字节流
 // contentType: 图片MIME类型（可选，仅日志用）
 func (f *FTPUtil) UploadImage(remotePath string, imgBytes []byte, contentType string) error {
-	remotePath = ObjectPath(remotePath)
-	// 获取客户端
+	cleanPath, err := ValidateObjectPath(remotePath)
+	if err != nil {
+		return err
+	}
 	client, err := f.GetClient()
 	if err != nil {
 		return err
 	}
 
-	// 递归创建远程目录
-	remoteDir := filepath.Dir(remotePath)
+	remoteDir := path.Dir(cleanPath)
 	if err := f.makeDirRecursive(client, remoteDir); err != nil {
 		return fmt.Errorf("创建远程目录失败: %w", err)
 	}
 
-	// 上传文件
 	reader := bytes.NewReader(imgBytes)
-	if err := client.Stor(remotePath, reader); err != nil {
+	if err := client.Stor(cleanPath, reader); err != nil {
 		return fmt.Errorf("上传图片失败: %w", err)
 	}
 
@@ -172,21 +198,21 @@ func (f *FTPUtil) UploadImage(remotePath string, imgBytes []byte, contentType st
 // remotePath: 远程文件路径
 // 返回值: 文件字节流、文件大小、错误
 func (f *FTPUtil) GetFileStream(remotePath string) ([]byte, int64, error) {
-	remotePath = ObjectPath(remotePath)
-	// 获取客户端
+	cleanPath, err := ValidateObjectPath(remotePath)
+	if err != nil {
+		return nil, 0, err
+	}
 	client, err := f.GetClient()
 	if err != nil {
 		return nil, 0, err
 	}
 
-	// 获取文件读取流
-	resp, err := client.Retr(remotePath)
+	resp, err := client.Retr(cleanPath)
 	if err != nil {
 		return nil, 0, fmt.Errorf("获取文件流失败: %w", err)
 	}
 	defer resp.Close()
 
-	// 读取文件内容
 	buf, err := io.ReadAll(resp)
 	if err != nil {
 		return nil, 0, fmt.Errorf("读取文件流失败: %w", err)
@@ -209,8 +235,11 @@ func (f *FTPUtil) DeleteImageContext(ctx context.Context, remotePath string) err
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	cleanPath, err := ValidateObjectPath(remotePath)
+	if err != nil {
+		return err
+	}
 	f.config.Context = ctx
-	remotePath = ObjectPath(remotePath)
 	client, err := f.GetClient()
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -224,11 +253,11 @@ func (f *FTPUtil) DeleteImageContext(ctx context.Context, remotePath string) err
 		defer stop()
 	}
 
-	if err := client.Delete(remotePath); err != nil {
+	if err := client.Delete(cleanPath); err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr
 		}
-		return classifyFTPDeleteError(ctx, client, remotePath, err)
+		return classifyFTPDeleteError(ctx, client, cleanPath, err)
 	}
 
 	return nil
@@ -281,14 +310,11 @@ func (f *FTPUtil) Close() error {
 
 // makeDirRecursive 递归创建FTP目录
 func (f *FTPUtil) makeDirRecursive(client *ftp.ServerConn, dir string) error {
-	// 处理空目录/根目录
 	if dir == "/" || dir == "." || dir == "" {
 		return nil
 	}
 
-	// 修复：强制替换所有反斜杠为正斜杠
-	dir = strings.ReplaceAll(dir, "\\", "/")
-	// 拆分目录层级（仅按/拆分）
+	dir = strings.ReplaceAll(dir, `\`, "/")
 	dirs := strings.Split(strings.Trim(dir, "/"), "/")
 	currentPath := ""
 
@@ -297,20 +323,17 @@ func (f *FTPUtil) makeDirRecursive(client *ftp.ServerConn, dir string) error {
 			continue
 		}
 
-		// 拼接当前层级（始终用/）
 		if currentPath == "" {
 			currentPath = d
 		} else {
 			currentPath = fmt.Sprintf("%s/%s", currentPath, d)
 		}
 
-		// 逐层级创建（关键：避免一次性创建多级）
 		err := client.MakeDir(currentPath)
-		// 兼容错误：目录已存在/权限提示
 		if err != nil {
 			errMsg := strings.ToLower(err.Error())
 			if strings.Contains(errMsg, "550") || strings.Contains(errMsg, "already exists") {
-				continue // 忽略已存在
+				continue
 			}
 			if strings.Contains(errMsg, "553") {
 				return fmt.Errorf("目录名被服务器禁止（%s）：%w", currentPath, err)
@@ -320,63 +343,6 @@ func (f *FTPUtil) makeDirRecursive(client *ftp.ServerConn, dir string) error {
 	}
 
 	return nil
-}
-
-// GetFileStreamReader 流式获取FTP文件
-func (f *FTPUtil) GetFileStreamReader(remotePath string) (io.ReadCloser, int64, error) {
-	client, err := f.GetClient()
-	if err != nil {
-		return nil, 0, err
-	}
-
-	// 获取文件读取流（Retr返回io.ReadCloser）
-	resp, err := client.Retr(remotePath)
-	if err != nil {
-		return nil, 0, fmt.Errorf("获取文件流失败: %w", err)
-	}
-
-	var fileSize int64 = 0
-	entries, err := client.List(remotePath)
-	if err == nil && len(entries) > 0 && entries[0] != nil {
-		// 安全转换：检查uint64是否超出int64范围
-		if entries[0].Size <= uint64(math.MaxInt64) {
-			fileSize = int64(entries[0].Size)
-		} else {
-			fileSize = 0
-		}
-	}
-
-	return resp, fileSize, nil
-}
-
-// ListFiles 列出指定目录下的文件（可选扩展）
-// remoteDir: 远程目录
-// 返回值: 文件列表、错误
-// func (f *FTPUtil) ListFiles(remoteDir string) ([]ftp.Entry, error) {
-// 	client, err := f.GetClient()
-// 	if err != nil {
-// 		return nil, err
-// 	}
-
-// 	entries, err := client.List(remoteDir)
-// 	if err != nil {
-// 		return nil, fmt.Errorf("列出文件失败: %w", err)
-// 	}
-
-// 	return entries, nil
-// }
-
-// UploadStream writes without buffering the complete file. Cancellation closes the data connection.
-func (f *FTPUtil) UploadStream(ctx context.Context, path string, body io.Reader) error {
-	f.config.Context = ctx
-	client, err := f.GetClient()
-	if err != nil {
-		return err
-	}
-	if err = f.makeDirRecursive(client, filepath.Dir(path)); err != nil {
-		return err
-	}
-	return client.Stor(path, body)
 }
 
 // requestConn stops its cancellation callback when the FTP library closes a connection.

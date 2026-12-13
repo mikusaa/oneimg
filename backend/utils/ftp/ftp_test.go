@@ -281,3 +281,68 @@ func TestDeleteImageContextClassificationAndCancellation(t *testing.T) {
 		}
 	})
 }
+
+func TestValidateObjectPathAndTraversalRejection(t *testing.T) {
+	valid := map[string]string{
+		"/uploads/2026/a.png": "uploads/2026/a.png",
+		"uploads/2026/a.png":  "uploads/2026/a.png",
+		`uploads\2026\a.png`:  "uploads/2026/a.png",
+		"photo.png":           "photo.png",
+	}
+	for input, want := range valid {
+		got, err := ValidateObjectPath(input)
+		if err != nil || got != want {
+			t.Fatalf("ValidateObjectPath(%q) = (%q, %v), want (%q, nil)", input, got, err, want)
+		}
+	}
+
+	client := NewFTPUtil(FTPConfig{Host: "127.0.0.1", Port: 1, User: "u", Password: "p", Timeout: 1})
+	badPaths := []string{
+		"",
+		"   ",
+		"/",
+		".",
+		"/.",
+		"..",
+		"../etc/passwd",
+		"uploads/../../secret",
+		`a\..\b`,
+		"uploads/a\x00.png",
+	}
+	for _, p := range badPaths {
+		if _, err := ValidateObjectPath(p); !errors.Is(err, storageobject.ErrInvalidPath) {
+			t.Fatalf("ValidateObjectPath(%q) = %v, want ErrInvalidPath", p, err)
+		}
+		if err := client.UploadCreate(context.Background(), p, bytes.NewReader([]byte("x"))); !errors.Is(err, storageobject.ErrInvalidPath) {
+			t.Fatalf("UploadCreate(%q) = %v, want ErrInvalidPath", p, err)
+		}
+		if err := client.UploadImage(p, []byte("x"), "image/png"); !errors.Is(err, storageobject.ErrInvalidPath) {
+			t.Fatalf("UploadImage(%q) = %v, want ErrInvalidPath", p, err)
+		}
+		if _, _, err := client.GetFileStream(p); !errors.Is(err, storageobject.ErrInvalidPath) {
+			t.Fatalf("GetFileStream(%q) = %v, want ErrInvalidPath", p, err)
+		}
+		if err := client.DeleteImageContext(context.Background(), p); !errors.Is(err, storageobject.ErrInvalidPath) {
+			t.Fatalf("DeleteImageContext(%q) = %v, want ErrInvalidPath", p, err)
+		}
+	}
+}
+
+func TestDialAddressIPv6Formatting(t *testing.T) {
+	cases := []struct {
+		host string
+		port int
+		want string
+	}{
+		{"127.0.0.1", 21, "127.0.0.1:21"},
+		{"ftp.example.com", 2121, "ftp.example.com:2121"},
+		{"::1", 21, "[::1]:21"},
+		{"2001:db8::1", 2121, "[2001:db8::1]:2121"},
+		{"[2001:db8::1]", 21, "[2001:db8::1]:21"},
+	}
+	for _, tc := range cases {
+		if got := dialAddress(tc.host, tc.port); got != tc.want {
+			t.Fatalf("dialAddress(%q, %d) = %q, want %q", tc.host, tc.port, got, tc.want)
+		}
+	}
+}

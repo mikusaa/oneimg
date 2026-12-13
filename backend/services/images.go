@@ -4,24 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
-	"os"
 	"strings"
-	"time"
 
 	"oneimg/backend/database"
 	"oneimg/backend/models"
-	utilsBuckets "oneimg/backend/utils/buckets"
-	"oneimg/backend/utils/ftp"
+	"oneimg/backend/storage"
 	"oneimg/backend/utils/publicurl"
 	"oneimg/backend/utils/s3"
-	"oneimg/backend/utils/storageobject"
-	"oneimg/backend/utils/webdav"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
-	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
-	"github.com/aws/smithy-go"
-	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"gorm.io/gorm"
 )
 
@@ -312,100 +302,27 @@ func deleteStoredImage(ctx context.Context, image models.Image, bucket models.Bu
 	if image.Url == "" && strings.TrimSpace(image.Thumbnail) == "" {
 		return nil
 	}
-	deletePair := func(deleteOne func(string) error) error {
-		if image.Url != "" {
-			if err := deleteOne(image.Url); err != nil {
-				return err
-			}
-		}
-		if strings.TrimSpace(image.Thumbnail) != "" && image.Thumbnail != image.Url {
-			return deleteOne(image.Thumbnail)
-		}
-		return nil
+	targetBucket := bucket
+	if image.Storage != "" {
+		targetBucket.Type = image.Storage
 	}
-	switch image.Storage {
-	case "default":
-		return deletePair(func(value string) error {
-			clean := localObjectPath(value)
-			err := os.Remove(clean)
-			if errors.Is(err, os.ErrNotExist) || errors.Is(err, storageobject.ErrNotFound) {
-				return nil
-			}
-			return err
-		})
-	case "s3", "r2":
-		var setting models.Settings
-		client, err := s3.NewS3Client(setting, bucket)
-		if err != nil {
-			return err
-		}
-		var bucketName string
-		if image.Storage == "r2" {
-			cfg, err := utilsBuckets.ConvertToR2Bucket(bucket.Config)
-			if err != nil {
-				return err
-			}
-			bucketName = cfg.R2Bucket
-		} else {
-			cfg, err := utilsBuckets.ConvertToS3Bucket(bucket.Config)
-			if err != nil {
-				return err
-			}
-			bucketName = cfg.S3Bucket
-		}
-		return deletePair(func(value string) error {
-			_, err := client.DeleteObject(ctx, &awss3.DeleteObjectInput{Bucket: aws.String(bucketName), Key: aws.String(strings.TrimPrefix(value, "/"))})
-			if isS3NotFound(err) {
-				return nil
-			}
-			return err
-		})
-	case "webdav":
-		config, err := utilsBuckets.ConvertToWebDavBucket(bucket.Config)
-		if err != nil {
-			return err
-		}
-		client := webdav.Client(webdav.Config{BaseURL: config.WebdavURL, Username: config.WebdavUser, Password: config.WebdavPass, Timeout: 30 * time.Second})
-		return deletePair(func(value string) error {
-			err := client.WebDAVDelete(ctx, value)
-			if errors.Is(err, storageobject.ErrNotFound) {
-				return nil
-			}
-			return err
-		})
-	case "ftp":
-		config, err := utilsBuckets.ConvertToFTPBucket(bucket.Config)
-		if err != nil {
-			return err
-		}
-		client := ftp.NewFTPUtil(ftp.FTPConfig{Host: config.FTPHost, Port: config.FTPPort, User: config.FTPUser, Password: config.FTPPass, Timeout: 30})
-		defer client.Close()
-		return deletePair(func(value string) error {
-			err := client.DeleteImageContext(ctx, value)
-			if errors.Is(err, storageobject.ErrNotFound) {
-				return nil
-			}
-			return err
-		})
-	default:
-		return fmt.Errorf("unsupported storage type %q", image.Storage)
+	store, err := storage.DefaultFactory.Open(targetBucket)
+	if err != nil {
+		return err
 	}
+	defer store.Close()
+
+	if image.Url != "" {
+		if err := storage.DeleteIdempotent(ctx, store, image.Url); err != nil {
+			return err
+		}
+	}
+	if strings.TrimSpace(image.Thumbnail) != "" && image.Thumbnail != image.Url {
+		return storage.DeleteIdempotent(ctx, store, image.Thumbnail)
+	}
+	return nil
 }
 
 func isS3NotFound(err error) bool {
-	if err == nil {
-		return false
-	}
-	var apiErr smithy.APIError
-	if errors.As(err, &apiErr) {
-		switch apiErr.ErrorCode() {
-		case "NoSuchKey", "NotFound":
-			return true
-		}
-		if apiErr.ErrorCode() != "" {
-			return false
-		}
-	}
-	var respErr *smithyhttp.ResponseError
-	return errors.As(err, &respErr) && respErr.HTTPStatusCode() == http.StatusNotFound
+	return s3.IsNotFound(err)
 }

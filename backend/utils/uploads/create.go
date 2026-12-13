@@ -7,24 +7,16 @@ import (
 	"io"
 	"log"
 	"mime/multipart"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
 
 	"oneimg/backend/interfaces"
 	"oneimg/backend/models"
-	"oneimg/backend/utils/buckets"
-	"oneimg/backend/utils/ftp"
+	"oneimg/backend/storage"
 	"oneimg/backend/utils/images"
-	"oneimg/backend/utils/s3"
 	"oneimg/backend/utils/storageobject"
-	"oneimg/backend/utils/webdav"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
-	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
-	"github.com/aws/smithy-go"
 	"github.com/gin-gonic/gin"
 )
 
@@ -56,102 +48,41 @@ type objectWriter struct {
 	close  func()
 }
 
-func newObjectWriter(setting *models.Settings, bucket *models.Buckets) (objectWriter, error) {
-	writer := objectWriter{close: func() {}}
-	switch bucket.Type {
-	case "default":
-		writer.create = func(ctx context.Context, key string, body io.ReadSeeker, _ string) error {
-			path := storageobject.LocalPath(key)
-			if err := ensureUploadDir(filepath.Dir(path)); err != nil {
-				return err
-			}
-			err := saveStream(path, contextFile{ReadSeeker: body, ctx: ctx})
-			if errors.Is(err, os.ErrExist) {
-				return storageobject.ErrConflict
-			}
-			return err
-		}
-		writer.remove = func(_ context.Context, key string) error {
-			err := os.Remove(storageobject.LocalPath(key))
-			if errors.Is(err, os.ErrNotExist) {
-				return nil
-			}
-			return err
-		}
-	case "s3", "r2":
-		client, err := s3.NewS3Client(*setting, *bucket)
-		if err != nil {
-			return writer, errors.New("cannot initialize object storage")
-		}
-		var name string
-		if bucket.Type == "r2" {
-			cfg, err := buckets.ConvertToR2Bucket(bucket.Config)
-			if err != nil {
-				return writer, err
-			}
-			name = cfg.R2Bucket
-		} else {
-			cfg, err := buckets.ConvertToS3Bucket(bucket.Config)
-			if err != nil {
-				return writer, err
-			}
-			name = cfg.S3Bucket
-		}
-		writer.create = func(ctx context.Context, key string, body io.ReadSeeker, mime string) error {
-			_, err := client.PutObject(ctx, &awss3.PutObjectInput{
-				Bucket: aws.String(name), Key: aws.String(strings.TrimPrefix(key, "/")),
-				Body: body, ContentType: aws.String(mime), IfNoneMatch: aws.String("*"),
-			})
-			if err == nil {
-				return nil
-			}
-			var api smithy.APIError
-			if errors.As(err, &api) && (api.ErrorCode() == "PreconditionFailed" || api.ErrorCode() == "ConditionalRequestConflict") {
-				return storageobject.ErrConflict
-			}
-			return storageobject.ErrOutcomeUncertain
-		}
-		writer.remove = func(ctx context.Context, key string) error {
-			_, err := client.DeleteObject(ctx, &awss3.DeleteObjectInput{Bucket: aws.String(name), Key: aws.String(strings.TrimPrefix(key, "/"))})
-			return err
-		}
-	case "webdav":
-		cfg, err := buckets.ConvertToWebDavBucket(bucket.Config)
-		if err != nil {
-			return writer, err
-		}
-		client := webdav.Client(webdav.Config{BaseURL: cfg.WebdavURL, Username: cfg.WebdavUser, Password: cfg.WebdavPass, Timeout: 10 * time.Minute})
-		writer.create = func(ctx context.Context, key string, body io.ReadSeeker, _ string) error {
-			return client.WebDAVCreate(ctx, key, body)
-		}
-		writer.remove = func(ctx context.Context, key string) error {
-			err := client.WebDAVDelete(ctx, key)
-			if errors.Is(err, storageobject.ErrNotFound) {
-				return nil
-			}
-			return err
-		}
-	case "ftp":
-		cfg, err := buckets.ConvertToFTPBucket(bucket.Config)
-		if err != nil {
-			return writer, err
-		}
-		client := ftp.NewFTPUtil(ftp.FTPConfig{Host: cfg.FTPHost, Port: cfg.FTPPort, User: cfg.FTPUser, Password: cfg.FTPPass, Timeout: 30})
-		writer.create = func(ctx context.Context, key string, body io.ReadSeeker, _ string) error {
-			return client.UploadCreate(ctx, key, body)
-		}
-		writer.remove = func(ctx context.Context, key string) error {
-			err := client.DeleteImageContext(ctx, key)
-			if errors.Is(err, storageobject.ErrNotFound) {
-				return nil
-			}
-			return err
-		}
-		writer.close = func() { _ = client.Close() }
-	default:
-		return writer, errors.New("unsupported storage type")
+func objectWriterFromStore(store storage.Store) objectWriter {
+	return objectWriter{
+		create: store.Create,
+		remove: func(ctx context.Context, key string) error {
+			return storage.DeleteIdempotent(ctx, store, key)
+		},
+		close: func() { _ = store.Close() },
 	}
-	return writer, nil
+}
+
+func newObjectWriter(_ *models.Settings, bucket *models.Buckets) (objectWriter, error) {
+	store, err := storage.DefaultFactory.Open(*bucket)
+	if err != nil {
+		return objectWriter{close: func() {}}, err
+	}
+	return objectWriterFromStore(store), nil
+}
+
+// UploadWithStore uploads header using a caller-owned storage.Store.
+func UploadWithStore(c *gin.Context, setting *models.Settings, bucket *models.Buckets, header *multipart.FileHeader, store storage.Store) (*interfaces.ImageUploadResult, error) {
+	processed, err := prepareUpload(c.Request.Context(), header, setting, c.GetInt("user_role"))
+	if err != nil {
+		return nil, err
+	}
+	defer processed.Close()
+	duplicate, err := findDuplicateUploadResult(c, bucket, processed.ContentHash)
+	if err != nil {
+		return nil, err
+	}
+	if duplicate != nil {
+		return duplicate, nil
+	}
+	writer := objectWriterFromStore(store)
+	writer.close = func() {}
+	return createProcessedUpload(c, setting, bucket, header, processed, writer)
 }
 
 func uploadCreated(c *gin.Context, setting *models.Settings, bucket *models.Buckets, header *multipart.FileHeader) (*interfaces.ImageUploadResult, error) {
