@@ -319,20 +319,36 @@ func deleteStoredImage(ctx context.Context, image models.Image, bucket models.Bu
 		if err != nil {
 			return err
 		}
-		bucketName := utilsBuckets.ConvertToS3Bucket(bucket.Config).S3Bucket
+		var bucketName string
 		if image.Storage == "r2" {
-			bucketName = utilsBuckets.ConvertToR2Bucket(bucket.Config).R2Bucket
+			cfg, err := utilsBuckets.ConvertToR2Bucket(bucket.Config)
+			if err != nil {
+				return err
+			}
+			bucketName = cfg.R2Bucket
+		} else {
+			cfg, err := utilsBuckets.ConvertToS3Bucket(bucket.Config)
+			if err != nil {
+				return err
+			}
+			bucketName = cfg.S3Bucket
 		}
 		return deletePair(func(value string) error {
 			_, err := client.DeleteObject(ctx, &awss3.DeleteObjectInput{Bucket: aws.String(bucketName), Key: aws.String(strings.TrimPrefix(value, "/"))})
 			return err
 		})
 	case "webdav":
-		config := utilsBuckets.ConvertToWebDavBucket(bucket.Config)
+		config, err := utilsBuckets.ConvertToWebDavBucket(bucket.Config)
+		if err != nil {
+			return err
+		}
 		client := webdav.Client(webdav.Config{BaseURL: config.WebdavURL, Username: config.WebdavUser, Password: config.WebdavPass, Timeout: 30 * time.Second})
 		return deletePair(func(value string) error { return client.WebDAVDelete(ctx, value) })
 	case "ftp":
-		config := utilsBuckets.ConvertToFTPBucket(bucket.Config)
+		config, err := utilsBuckets.ConvertToFTPBucket(bucket.Config)
+		if err != nil {
+			return err
+		}
 		client := ftp.NewFTPUtil(ftp.FTPConfig{Host: config.FTPHost, Port: config.FTPPort, User: config.FTPUser, Password: config.FTPPass, Timeout: 30})
 		defer client.Close()
 		return deletePair(client.DeleteImage)

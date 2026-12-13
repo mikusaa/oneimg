@@ -9,6 +9,7 @@ import (
 
 	"oneimg/backend/models"
 	"oneimg/backend/services"
+	"oneimg/backend/utils/secureconfig"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -187,6 +188,10 @@ func (s *Server) testStorageConnection(c *gin.Context) {
 		return
 	}
 	if err != nil {
+		if errors.Is(err, secureconfig.ErrConfigSecretRequired) {
+			writeProblem(c, http.StatusServiceUnavailable, "config_secret_required", "服务器未配置 CONFIG_SECRET，无法加解密存储凭据")
+			return
+		}
 		if errors.Is(err, services.ErrPermissionDenied) {
 			writeProblem(c, http.StatusForbidden, "permission_denied", "没有测试已有存储的权限")
 			return
@@ -241,6 +246,8 @@ func handleStorageError(c *gin.Context, err error) bool {
 	}
 	var domainErr *services.StorageDomainError
 	switch {
+	case errors.Is(err, secureconfig.ErrConfigSecretRequired):
+		writeProblem(c, http.StatusServiceUnavailable, "config_secret_required", "服务器未配置 CONFIG_SECRET，无法加解密存储凭据")
 	case errors.As(err, &domainErr):
 		writeProblem(c, http.StatusUnprocessableEntity, "validation_error", domainErr.Message,
 			FieldProblem{Field: "config.public_domain", Code: "invalid", Message: domainErr.Message})

@@ -133,10 +133,20 @@ func rangeError(c *gin.Context, size int64) {
 }
 
 func proxyR2File(c *gin.Context, key, mime string, _ int64, bucket models.Buckets, client *awss3.Client) {
-	proxyObject(c, key, mime, bucket, client, buckets.ConvertToR2Bucket(bucket.Config).R2Bucket)
+	cfg, err := buckets.ConvertToR2Bucket(bucket.Config)
+	if err != nil {
+		c.Status(http.StatusInternalServerError)
+		return
+	}
+	proxyObject(c, key, mime, bucket, client, cfg.R2Bucket)
 }
 func proxyS3File(c *gin.Context, key, mime string, _ int64, bucket models.Buckets, client *awss3.Client) {
-	proxyObject(c, key, mime, bucket, client, buckets.ConvertToS3Bucket(bucket.Config).S3Bucket)
+	cfg, err := buckets.ConvertToS3Bucket(bucket.Config)
+	if err != nil {
+		c.Status(http.StatusInternalServerError)
+		return
+	}
+	proxyObject(c, key, mime, bucket, client, cfg.S3Bucket)
 }
 
 func objectError(c *gin.Context, err error) {
@@ -213,8 +223,8 @@ func proxyObject(c *gin.Context, key, mime string, bucket models.Buckets, client
 }
 
 func proxyWebDAVFile(c *gin.Context, path, mime string, _ int64, bucket models.Buckets) {
-	cfg := buckets.ConvertToWebDavBucket(bucket.Config)
-	if cfg.WebdavURL == "" {
+	cfg, err := buckets.ConvertToWebDavBucket(bucket.Config)
+	if err != nil || cfg.WebdavURL == "" {
 		c.Status(http.StatusInternalServerError)
 		return
 	}
@@ -244,7 +254,11 @@ func proxyWebDAVFile(c *gin.Context, path, mime string, _ int64, bucket models.B
 }
 
 func proxyFTPFile(c *gin.Context, path, mime string, bucket models.Buckets) {
-	cfg := buckets.ConvertToFTPBucket(bucket.Config)
+	cfg, err := buckets.ConvertToFTPBucket(bucket.Config)
+	if err != nil {
+		c.Status(http.StatusInternalServerError)
+		return
+	}
 	util := ftp.NewFTPUtil(ftp.FTPConfig{Context: c.Request.Context(), Host: cfg.FTPHost, Port: cfg.FTPPort, User: cfg.FTPUser, Password: cfg.FTPPass, Timeout: 30})
 	defer util.Close()
 	client, err := util.GetClient()

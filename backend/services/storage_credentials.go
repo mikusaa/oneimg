@@ -19,7 +19,11 @@ func mergeStorageConfig(existing models.Buckets, supplied map[string]any) (map[s
 		merged[key] = value
 	}
 	for key, value := range supplied {
-		if secureconfig.IsBucketSensitiveKey(key) && (value == nil || strings.TrimSpace(secureconfig.GetString(supplied, key)) == "") {
+		valStr, err := secureconfig.GetStringValue(supplied, key)
+		if err != nil {
+			return nil, err
+		}
+		if secureconfig.IsBucketSensitiveKey(key) && (value == nil || strings.TrimSpace(valStr) == "") {
 			continue
 		}
 		merged[key] = value
@@ -32,7 +36,14 @@ func mergeStorageConfig(existing models.Buckets, supplied map[string]any) (map[s
 	}
 	changed := false
 	for _, key := range keys[existing.Type] {
-		left, right := secureconfig.GetString(old, key), secureconfig.GetString(merged, key)
+		left, err := secureconfig.GetStringValue(old, key)
+		if err != nil {
+			return nil, err
+		}
+		right, err := secureconfig.GetStringValue(merged, key)
+		if err != nil {
+			return nil, err
+		}
 		if key == "webdav_url" || strings.HasSuffix(key, "_endpoint") {
 			left, right = normalizedEndpoint(left), normalizedEndpoint(right)
 		}
@@ -41,7 +52,11 @@ func mergeStorageConfig(existing models.Buckets, supplied map[string]any) (map[s
 		}
 	}
 	secretKey := map[string]string{"webdav": "webdav_pass", "ftp": "ftp_pass", "s3": "s3_secret_key", "r2": "r2_secret_key"}[existing.Type]
-	if changed && strings.TrimSpace(secureconfig.GetString(supplied, secretKey)) == "" {
+	suppliedSecret, err := secureconfig.GetStringValue(supplied, secretKey)
+	if err != nil {
+		return nil, err
+	}
+	if changed && strings.TrimSpace(suppliedSecret) == "" {
 		return nil, ErrNewEndpointCredentials
 	}
 	return merged, nil

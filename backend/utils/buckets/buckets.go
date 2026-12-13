@@ -8,42 +8,98 @@ import (
 )
 
 // ConvertToS3Bucket 将map转换为S3Bucket
-func ConvertToS3Bucket(config map[string]any) models.S3Bucket {
-	return models.S3Bucket{
-		S3Endpoint:  secureconfig.GetString(config, "s3_endpoint"),
-		S3AccessKey: secureconfig.GetString(config, "s3_access_key"),
-		S3SecretKey: secureconfig.GetString(config, "s3_secret_key"),
-		S3Bucket:    secureconfig.GetString(config, "s3_bucket"),
+func ConvertToS3Bucket(config map[string]any) (models.S3Bucket, error) {
+	endpoint, err := secureconfig.GetStringValue(config, "s3_endpoint")
+	if err != nil {
+		return models.S3Bucket{}, err
 	}
+	accessKey, err := secureconfig.GetStringValue(config, "s3_access_key")
+	if err != nil {
+		return models.S3Bucket{}, err
+	}
+	secretKey, err := secureconfig.GetStringValue(config, "s3_secret_key")
+	if err != nil {
+		return models.S3Bucket{}, err
+	}
+	bucket, err := secureconfig.GetStringValue(config, "s3_bucket")
+	if err != nil {
+		return models.S3Bucket{}, err
+	}
+	return models.S3Bucket{
+		S3Endpoint:  endpoint,
+		S3AccessKey: accessKey,
+		S3SecretKey: secretKey,
+		S3Bucket:    bucket,
+	}, nil
 }
 
 // ConvertToR2Bucket 将map转换为R2Bucket
-func ConvertToR2Bucket(config map[string]any) models.R2Bucket {
-	return models.R2Bucket{
-		R2Endpoint:  secureconfig.GetString(config, "r2_endpoint"),
-		R2AccessKey: secureconfig.GetString(config, "r2_access_key"),
-		R2SecretKey: secureconfig.GetString(config, "r2_secret_key"),
-		R2Bucket:    secureconfig.GetString(config, "r2_bucket"),
+func ConvertToR2Bucket(config map[string]any) (models.R2Bucket, error) {
+	endpoint, err := secureconfig.GetStringValue(config, "r2_endpoint")
+	if err != nil {
+		return models.R2Bucket{}, err
 	}
+	accessKey, err := secureconfig.GetStringValue(config, "r2_access_key")
+	if err != nil {
+		return models.R2Bucket{}, err
+	}
+	secretKey, err := secureconfig.GetStringValue(config, "r2_secret_key")
+	if err != nil {
+		return models.R2Bucket{}, err
+	}
+	bucket, err := secureconfig.GetStringValue(config, "r2_bucket")
+	if err != nil {
+		return models.R2Bucket{}, err
+	}
+	return models.R2Bucket{
+		R2Endpoint:  endpoint,
+		R2AccessKey: accessKey,
+		R2SecretKey: secretKey,
+		R2Bucket:    bucket,
+	}, nil
 }
 
 // ConvertToFTPBucket 将map转换为FTPBucket
-func ConvertToFTPBucket(config map[string]any) models.FTPBucket {
-	return models.FTPBucket{
-		FTPHost: secureconfig.GetString(config, "ftp_host"),
-		FTPUser: secureconfig.GetString(config, "ftp_user"),
-		FTPPass: secureconfig.GetString(config, "ftp_pass"),
-		FTPPort: secureconfig.GetInt(config, "ftp_port"),
+func ConvertToFTPBucket(config map[string]any) (models.FTPBucket, error) {
+	host, err := secureconfig.GetStringValue(config, "ftp_host")
+	if err != nil {
+		return models.FTPBucket{}, err
 	}
+	user, err := secureconfig.GetStringValue(config, "ftp_user")
+	if err != nil {
+		return models.FTPBucket{}, err
+	}
+	pass, err := secureconfig.GetStringValue(config, "ftp_pass")
+	if err != nil {
+		return models.FTPBucket{}, err
+	}
+	return models.FTPBucket{
+		FTPHost: host,
+		FTPUser: user,
+		FTPPass: pass,
+		FTPPort: secureconfig.GetInt(config, "ftp_port"),
+	}, nil
 }
 
 // ConvertToWebDavBucket 将map转换为WebDavBucket
-func ConvertToWebDavBucket(config map[string]any) models.WebDavBucket {
-	return models.WebDavBucket{
-		WebdavURL:  secureconfig.GetString(config, "webdav_url"),
-		WebdavUser: secureconfig.GetString(config, "webdav_user"),
-		WebdavPass: secureconfig.GetString(config, "webdav_pass"),
+func ConvertToWebDavBucket(config map[string]any) (models.WebDavBucket, error) {
+	urlValue, err := secureconfig.GetStringValue(config, "webdav_url")
+	if err != nil {
+		return models.WebDavBucket{}, err
 	}
+	user, err := secureconfig.GetStringValue(config, "webdav_user")
+	if err != nil {
+		return models.WebDavBucket{}, err
+	}
+	pass, err := secureconfig.GetStringValue(config, "webdav_pass")
+	if err != nil {
+		return models.WebDavBucket{}, err
+	}
+	return models.WebDavBucket{
+		WebdavURL:  urlValue,
+		WebdavUser: user,
+		WebdavPass: pass,
+	}, nil
 }
 
 // 反转

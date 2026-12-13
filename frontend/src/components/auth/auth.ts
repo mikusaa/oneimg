@@ -12,7 +12,7 @@ export const safeRedirect = (value: unknown) => {
   return value
 }
 
-/** 与后端一致：用户名 3–50 个字符，密码 6–100 个字符 */
+/** 与后端一致：用户名 3–50 个字符，密码 6–72 个字节 */
 export const usernameError = (value: string) => {
   const length = [...value.trim()].length
   if (!length) return '请填写用户名'
@@ -23,5 +23,5 @@ export const usernameError = (value: string) => {
 export const passwordError = (value: string) => {
   if (!value) return '请填写密码'
   const bytes = new TextEncoder().encode(value).length
-  return bytes < 6 || bytes > 100 ? '密码需要 6–100 个字符（中文等每字按 3 个计）' : ''
+  return bytes < 6 || bytes > 72 ? '密码需要 6–72 个字节（中文等每字按 3 个字节计）' : ''
 }

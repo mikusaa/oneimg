@@ -143,6 +143,34 @@ func TestPersonalAccessTokenValidation(t *testing.T) {
 	}
 }
 
+func TestTokenServiceRejectsEmptySecret(t *testing.T) {
+	db := newServiceTestDB(t)
+	user := createServiceTestUser(t, db, "token-no-secret", "correct-password", models.RoleAdmin)
+	validService := NewTokenService(db, "configured-secret")
+	created, err := validService.Create(user.ID, CreateTokenInput{
+		AuthVersion: user.AuthVersion,
+		Name:        "valid-token",
+		Scopes:      []string{"images:read"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, secret := range []string{"", "   "} {
+		emptyService := NewTokenService(db, secret)
+		if _, err := emptyService.Create(user.ID, CreateTokenInput{
+			AuthVersion: user.AuthVersion,
+			Name:        "blocked",
+			Scopes:      []string{"images:read"},
+		}); !errors.Is(err, ErrTokenSecretRequired) {
+			t.Fatalf("Create(secret=%q) err = %v, want ErrTokenSecretRequired", secret, err)
+		}
+		if _, _, err := emptyService.Authenticate(created.Plain); !errors.Is(err, ErrTokenSecretRequired) {
+			t.Fatalf("Authenticate(secret=%q) err = %v, want ErrTokenSecretRequired", secret, err)
+		}
+	}
+}
+
 func TestImageTagTransactionIsAtomicAndIdempotent(t *testing.T) {
 	db := newServiceTestDB(t)
 	image := models.Image{FileName: "image.png", BucketId: 1, UserId: 1}

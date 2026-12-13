@@ -76,9 +76,19 @@ func newObjectWriter(setting *models.Settings, bucket *models.Buckets) (objectWr
 		if err != nil {
 			return writer, errors.New("cannot initialize object storage")
 		}
-		name := buckets.ConvertToS3Bucket(bucket.Config).S3Bucket
+		var name string
 		if bucket.Type == "r2" {
-			name = buckets.ConvertToR2Bucket(bucket.Config).R2Bucket
+			cfg, err := buckets.ConvertToR2Bucket(bucket.Config)
+			if err != nil {
+				return writer, err
+			}
+			name = cfg.R2Bucket
+		} else {
+			cfg, err := buckets.ConvertToS3Bucket(bucket.Config)
+			if err != nil {
+				return writer, err
+			}
+			name = cfg.S3Bucket
 		}
 		writer.create = func(ctx context.Context, key string, body io.ReadSeeker, mime string) error {
 			_, err := client.PutObject(ctx, &awss3.PutObjectInput{
@@ -99,14 +109,20 @@ func newObjectWriter(setting *models.Settings, bucket *models.Buckets) (objectWr
 			return err
 		}
 	case "webdav":
-		cfg := buckets.ConvertToWebDavBucket(bucket.Config)
+		cfg, err := buckets.ConvertToWebDavBucket(bucket.Config)
+		if err != nil {
+			return writer, err
+		}
 		client := webdav.Client(webdav.Config{BaseURL: cfg.WebdavURL, Username: cfg.WebdavUser, Password: cfg.WebdavPass, Timeout: 10 * time.Minute})
 		writer.create = func(ctx context.Context, key string, body io.ReadSeeker, _ string) error {
 			return client.WebDAVCreate(ctx, key, body)
 		}
 		writer.remove = client.WebDAVDelete
 	case "ftp":
-		cfg := buckets.ConvertToFTPBucket(bucket.Config)
+		cfg, err := buckets.ConvertToFTPBucket(bucket.Config)
+		if err != nil {
+			return writer, err
+		}
 		client := ftp.NewFTPUtil(ftp.FTPConfig{Host: cfg.FTPHost, Port: cfg.FTPPort, User: cfg.FTPUser, Password: cfg.FTPPass, Timeout: 30})
 		writer.create = func(ctx context.Context, key string, body io.ReadSeeker, _ string) error {
 			return client.UploadCreate(ctx, key, body)

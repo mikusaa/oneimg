@@ -76,7 +76,7 @@ func (s *AccountService) Register(username, password string) (models.User, error
 	if utf8.RuneCountInString(username) < 3 || utf8.RuneCountInString(username) > 50 {
 		return models.User{}, ErrUsernameInvalid
 	}
-	if len(password) < 6 || len(password) > 100 {
+	if len(password) < 6 || len(password) > 72 {
 		return models.User{}, ErrPasswordInvalid
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
@@ -140,7 +140,7 @@ func (s *AccountService) Update(userID int, currentPassword string, username, pa
 		updates["username_search"] = models.SearchKey(name)
 	}
 	if password != nil {
-		if len(*password) < 6 || len(*password) > 100 || *password == "123456" || bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(*password)) == nil {
+		if len(*password) < 6 || len(*password) > 72 || *password == "123456" || bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(*password)) == nil {
 			return models.User{}, ErrPasswordInvalid
 		}
 		hash, err := bcrypt.GenerateFromPassword([]byte(*password), bcrypt.DefaultCost)
