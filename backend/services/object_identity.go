@@ -19,7 +19,7 @@ import (
 	"oneimg/backend/utils/storageobject"
 )
 
-// Endpoint changes must not race a reference snapshot or redirect an in-flight upload's record.
+// Endpoint changes must not race a cross-bucket reference snapshot during deletion.
 var storageTopology sync.RWMutex
 
 type identityLock struct {

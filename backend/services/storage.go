@@ -24,6 +24,7 @@ var (
 	ErrDefaultStorage         = errors.New("default storage cannot be modified")
 	ErrStorageInUseAsDefault  = errors.New("storage is the current upload default")
 	ErrStorageDisabled        = errors.New("storage is disabled")
+	ErrStorageConfigChanged   = errors.New("storage configuration changed during upload")
 	ErrStorageCapacity        = errors.New("storage capacity is invalid")
 	ErrPermissionDenied       = errors.New("permission denied")
 	ErrNewEndpointCredentials = errors.New("credentials required for new endpoint")
@@ -261,7 +262,7 @@ func (s *StorageService) Create(input StorageInput) (models.Buckets, error) {
 	if err != nil {
 		return models.Buckets{}, err
 	}
-	item := models.Buckets{Name: input.Name, Type: input.Type, Capacity: input.CapacityBytes, Config: config}
+	item := models.Buckets{Name: input.Name, Type: input.Type, Capacity: input.CapacityBytes, Config: config, ConfigVersion: 1}
 	if err := s.db.Create(&item).Error; err != nil {
 		return models.Buckets{}, err
 	}
@@ -275,12 +276,18 @@ func (s *StorageService) Update(id int, input StorageInput) (models.Buckets, err
 	if id == 1 {
 		return models.Buckets{}, ErrDefaultStorage
 	}
+	unlockBucket := lockBucket(id, true)
+	defer unlockBucket()
 	var existing models.Buckets
 	if err := s.db.First(&existing, id).Error; err != nil {
 		return existing, err
 	}
 	if input.Type != existing.Type {
 		return existing, ErrStorageTypeInvalid
+	}
+	oldConfig, err := secureconfig.DecryptBucketConfigValues(existing.Config)
+	if err != nil {
+		return existing, err
 	}
 	merged, err := mergeStorageConfig(existing, input.Config)
 	if err != nil {
@@ -294,16 +301,32 @@ func (s *StorageService) Update(id int, input StorageInput) (models.Buckets, err
 	if input.CapacityBytes > 0 && input.CapacityBytes < existing.Usage {
 		return existing, ErrStorageCapacity
 	}
+	identityChanged, err := storageIdentityChanged(existing.Type, oldConfig, input.Config)
+	if err != nil {
+		return existing, err
+	}
 	encrypted, err := secureconfig.EncryptBucketConfigValues(input.Config)
 	if err != nil {
 		return existing, err
 	}
-	changes := models.Buckets{Name: input.Name, Capacity: input.CapacityBytes, Config: encrypted}
-	if err := s.db.Model(&existing).Select("Name", "Capacity", "Config").Updates(&changes).Error; err != nil {
+	err = s.db.Transaction(func(tx *gorm.DB) error {
+		changes := models.Buckets{Name: input.Name, Capacity: input.CapacityBytes, Config: encrypted}
+		if err := tx.Model(&existing).Select("Name", "Capacity", "Config").Updates(&changes).Error; err != nil {
+			return err
+		}
+		if identityChanged {
+			if err := tx.Model(&models.Buckets{}).Where("id = ?", id).
+				UpdateColumn("config_version", gorm.Expr("config_version + 1")).Error; err != nil {
+				return err
+			}
+		}
+		return tx.First(&existing, id).Error
+	})
+	if err != nil {
 		return existing, err
 	}
 	s3.InvalidateClient(id)
-	existing.Name, existing.Capacity, existing.Config = input.Name, input.CapacityBytes, secureconfig.MaskBucketConfigValues(encrypted)
+	existing.Config = secureconfig.MaskBucketConfigValues(encrypted)
 	return existing, nil
 }
 
@@ -314,6 +337,8 @@ func (s *StorageService) SetDisabled(id int, disabled bool) (models.Buckets, err
 	if id == 1 {
 		return models.Buckets{}, ErrDefaultStorage
 	}
+	unlockBucket := lockBucket(id, true)
+	defer unlockBucket()
 	var bucket models.Buckets
 	if err := s.db.First(&bucket, id).Error; err != nil {
 		return bucket, err

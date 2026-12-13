@@ -108,6 +108,17 @@ func TestUploadErrorMapsStorageCapacityExceeded(t *testing.T) {
 	}
 }
 
+func TestUploadErrorMapsStorageDisabledAndConfigChanged(t *testing.T) {
+	code, detail, status := uploadError(services.ErrStorageDisabled)
+	if status != http.StatusConflict || code != "storage_disabled" || detail != "目标存储已停用，无法上传新文件" {
+		t.Fatalf("uploadError(ErrStorageDisabled) = (%q, %q, %d), want (storage_disabled, 目标存储已停用，无法上传新文件, 409)", code, detail, status)
+	}
+	code, detail, status = uploadError(services.ErrStorageConfigChanged)
+	if status != http.StatusConflict || code != "storage_config_changed" || detail != "存储配置已变更或存储桶已删除，请重试上传" {
+		t.Fatalf("uploadError(ErrStorageConfigChanged) = (%q, %q, %d), want (storage_config_changed, 存储配置已变更或存储桶已删除，请重试上传, 409)", code, detail, status)
+	}
+}
+
 func TestUploadImagesAndImportImageReturnStorageCapacityExceeded(t *testing.T) {
 	server, user := setupTestServer(t, 1) // 1 byte capacity guarantees overflow on any valid PNG
 	pngData := testPNGBytes(t, 8, 8)

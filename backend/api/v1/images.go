@@ -542,6 +542,10 @@ func uploadError(err error) (string, string, int) {
 		return "storage_object_conflict", "对象名称冲突，请重试", http.StatusConflict
 	case errors.Is(err, services.ErrStorageCapacityExceeded):
 		return "storage_capacity_exceeded", "存储桶容量已满，无法保存文件", http.StatusConflict
+	case errors.Is(err, services.ErrStorageDisabled):
+		return "storage_disabled", "目标存储已停用，无法上传新文件", http.StatusConflict
+	case errors.Is(err, services.ErrStorageConfigChanged):
+		return "storage_config_changed", "存储配置已变更或存储桶已删除，请重试上传", http.StatusConflict
 	case errors.Is(err, images.ErrFileTooLarge):
 		return "file_too_large", "文件超过实际字节大小限制", http.StatusUnprocessableEntity
 	default:

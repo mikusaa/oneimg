@@ -242,6 +242,11 @@ SQLite 改为默认启用 WAL 模式，并配合立即写事务与连接池减�
 - **S3 / R2 显式 `aws.Config`**：S3 与 R2 客户端改为仅根据存储桶配置构造显式 `aws.Config`（支持可选 `s3_region` / `r2_region`，未配置时默认分别为 `us-east-1` 与 `auto`），不再继承进程环境变量 `AWS_*`、`~/.aws/*` 共享配置文件或云主机实例元数据凭据，并按存储桶配置指纹缓存复用连接池。此前依赖 `AWS_REGION` 等环境变量覆盖签名的部署，需要在存储桶配置中显式补齐区域字段。
 - **存储对象路径与协议收紧**：本地、S3/R2、WebDAV 与 FTP 的读写、删除及身份归一化均严格拒绝包含 `..` 路径段或 NUL 字节的对象路径；WebDAV 所有操作均禁止自动跟随 HTTP 重定向。
 
+### 上传拓扑锁收敛与 `buckets.config_version`
+
+- **数据库结构**：启动迁移会在 `buckets` 表自动新增 `config_version` 列（`INTEGER NOT NULL DEFAULT 1`），无需手工执行 SQL。回滚至忽略未知列的旧版本在 SQLite 与 PostgreSQL 上均可正常启动，但执行 SQLite 到 PostgreSQL 的 `db-migrate` 仍要求使用当前版本完成结构迁移后的源库。
+- **并发存储管理行为**：停用、修改和删除存储桶不再等待正在进行中的慢速远端上传。若上传期间目标存储桶被停用、删除，或修改了物理目标（S3/R2 端点或桶名、WebDAV URL、FTP 主机/端口/账号），在途上传会在提交记录时被拒绝并返回 `409 Conflict`（`storage_disabled` / `storage_config_changed`），同时自动按上传快照清理本次新写入的远端对象；仅轮换凭据或修改名称、容量、区域、直链域名时，在途上传可正常完成。
+
 ## 初始化与账号恢复
 
 ### 新安装

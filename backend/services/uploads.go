@@ -11,6 +11,7 @@ import (
 	"oneimg/backend/database"
 	"oneimg/backend/interfaces"
 	"oneimg/backend/models"
+	"oneimg/backend/storage"
 	"oneimg/backend/utils/uploads"
 
 	"github.com/gin-gonic/gin"
@@ -20,6 +21,7 @@ import (
 
 type UploadService struct {
 	db              *gorm.DB
+	storageFactory  storage.Factory
 	storageUploader func(*models.Buckets) (interfaces.StorageUploader, error)
 	deleteUploaded  func(context.Context, models.Image, models.Buckets) error
 }
@@ -32,7 +34,11 @@ type UploadFileResult struct {
 }
 
 func NewUploadService(db *gorm.DB) *UploadService {
-	return &UploadService{db: db, storageUploader: uploads.GetStorageUploader, deleteUploaded: deleteStoredImage}
+	return &UploadService{
+		db:             db,
+		storageFactory: storage.DefaultFactory,
+		deleteUploaded: deleteStoredImage,
+	}
 }
 
 func (s *UploadService) WithContext(ctx context.Context) *UploadService {
@@ -48,8 +54,6 @@ func (s *UploadService) UploadBatch(c *gin.Context, user models.User, files []*m
 	if c != nil && c.Request != nil {
 		s = s.WithContext(c.Request.Context())
 	}
-	storageTopology.RLock()
-	defer storageTopology.RUnlock()
 	var setting models.Settings
 	if err := s.db.First(&setting).Error; err != nil {
 		return nil, err
@@ -57,8 +61,6 @@ func (s *UploadService) UploadBatch(c *gin.Context, user models.User, files []*m
 	if bucketID == 0 {
 		bucketID = setting.DefaultStorage
 	}
-	unlockBucket := lockBucket(bucketID, false)
-	defer unlockBucket()
 	var disabledCount int64
 	if err := s.db.Model(&models.Buckets{}).Where("id = ? AND disabled = ?", bucketID, true).Count(&disabledCount).Error; err != nil {
 		return nil, err
@@ -71,8 +73,8 @@ func (s *UploadService) UploadBatch(c *gin.Context, user models.User, files []*m
 		return nil, err
 	}
 	allowed := false
-	for _, bucket := range allowedBuckets {
-		if bucket.Id == bucketID {
+	for _, allowedBucket := range allowedBuckets {
+		if allowedBucket.Id == bucketID {
 			allowed = true
 			break
 		}
@@ -84,6 +86,9 @@ func (s *UploadService) UploadBatch(c *gin.Context, user models.User, files []*m
 	if err := s.db.First(&bucket, bucketID).Error; err != nil {
 		return nil, err
 	}
+	if bucket.Disabled {
+		return nil, ErrStorageDisabled
+	}
 	tagIDs = uniqueInts(tagIDs)
 	if len(tagIDs) > 0 {
 		var count int64
@@ -94,70 +99,151 @@ func (s *UploadService) UploadBatch(c *gin.Context, user models.User, files []*m
 			return nil, gorm.ErrRecordNotFound
 		}
 	}
-	uploader, err := s.storageUploader(&bucket)
-	if err != nil {
-		return nil, err
+
+	var (
+		uploader interfaces.StorageUploader
+		store    storage.Store
+	)
+	if s.storageUploader != nil {
+		uploader, err = s.storageUploader(&bucket)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		store, err = s.storageFactory.Open(bucket)
+		if err != nil {
+			return nil, err
+		}
+		defer store.Close()
 	}
+
 	results := make([]UploadFileResult, 0, len(files))
 	for _, file := range files {
 		item := UploadFileResult{FileName: file.Filename}
-		uploaded, err := uploader.Upload(c, &setting, &bucket, file)
+		var uploaded *interfaces.ImageUploadResult
+		if uploader != nil {
+			uploaded, err = uploader.Upload(c, &setting, &bucket, file)
+		} else {
+			uploaded, err = uploads.UploadWithStore(c, &setting, &bucket, file, store)
+		}
 		if err != nil {
 			item.Error = err
 			results = append(results, item)
 			continue
 		}
-		image := models.Image{Id: uploaded.ID}
-		if !uploaded.Duplicate {
-			storageBytes, sizeErr := database.StorageBytes(uploaded.FileSize, uploaded.ThumbnailSize)
-			image = models.Image{Url: uploaded.URL, Thumbnail: uploaded.ThumbnailURL, FileName: uploaded.FileName,
-				OriginalFileName: uploaded.OriginalFileName, OriginalFileSize: uploaded.OriginalFileSize,
-				FileSize: uploaded.FileSize, MimeType: uploaded.MimeType, Width: uploaded.Width, Height: uploaded.Height,
-				Storage: uploaded.Storage, BucketId: bucketID, UserId: user.ID, ContentHash: uploaded.ContentHash,
-				StorageBytes: &storageBytes}
-			err := s.db.Transaction(func(tx *gorm.DB) error {
-				if sizeErr != nil {
-					return sizeErr
-				}
-				reserved, err := database.ReserveUsage(tx, bucketID, storageBytes)
-				if err != nil {
-					return err
-				}
-				if !reserved {
-					return ErrStorageCapacityExceeded
-				}
-				if err := tx.Create(&image).Error; err != nil {
-					return fmt.Errorf("save image record: %w", err)
-				}
-				if err := createImageTagLinks(tx, image.Id, tagIDs); err != nil {
-					return fmt.Errorf("save image tags: %w", err)
-				}
-				return nil
-			})
-			if err != nil {
-				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-				for _, object := range uploaded.CreatedObjects {
-					if cleanupErr := s.deleteUploaded(ctx, models.Image{Storage: bucket.Type, Url: object.Key}, bucket); cleanupErr != nil {
-						log.Printf("上传回滚清理失败，需核查孤儿对象 bucket=%d key=%q", bucket.Id, object.Key)
-					}
-				}
-				cancel()
-				item.Error = err
-				results = append(results, item)
-				continue
+
+		image, commitErr := s.commitUploadedFile(bucket, user.ID, tagIDs, uploaded)
+		if commitErr != nil {
+			if !uploaded.Duplicate {
+				s.cleanupRolledBackObjects(bucket, store, uploaded.CreatedObjects)
 			}
-			uploaded.ID = image.Id
-		} else if err := s.db.Transaction(func(tx *gorm.DB) error {
-			return createImageTagLinks(tx, image.Id, tagIDs)
-		}); err != nil {
-			item.Error = fmt.Errorf("save image tags: %w", err)
+			item.Error = commitErr
 			results = append(results, item)
 			continue
 		}
+		uploaded.ID = image.Id
 		item.ImageID, item.Result = image.Id, uploaded
 		results = append(results, item)
 	}
 	return results, nil
+}
+
+func (s *UploadService) commitUploadedFile(
+	bucket models.Buckets,
+	userID int,
+	tagIDs []int,
+	uploaded *interfaces.ImageUploadResult,
+) (models.Image, error) {
+	image := models.Image{Id: uploaded.ID}
+	var (
+		storageBytes int64
+		sizeErr      error
+	)
+	if !uploaded.Duplicate {
+		storageBytes, sizeErr = database.StorageBytes(uploaded.FileSize, uploaded.ThumbnailSize)
+		image = models.Image{
+			Url:              uploaded.URL,
+			Thumbnail:        uploaded.ThumbnailURL,
+			FileName:         uploaded.FileName,
+			OriginalFileName: uploaded.OriginalFileName,
+			OriginalFileSize: uploaded.OriginalFileSize,
+			FileSize:         uploaded.FileSize,
+			MimeType:         uploaded.MimeType,
+			Width:            uploaded.Width,
+			Height:           uploaded.Height,
+			Storage:          uploaded.Storage,
+			BucketId:         bucket.Id,
+			UserId:           userID,
+			ContentHash:      uploaded.ContentHash,
+			StorageBytes:     &storageBytes,
+		}
+	}
+
+	unlockBucket := lockBucket(bucket.Id, false)
+	defer unlockBucket()
+
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		var current models.Buckets
+		query := tx
+		if tx.Dialector.Name() == "postgres" {
+			query = query.Clauses(clause.Locking{Strength: "UPDATE"})
+		}
+		if err := query.First(&current, bucket.Id).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrStorageConfigChanged
+			}
+			return err
+		}
+		if current.Disabled {
+			return ErrStorageDisabled
+		}
+		if current.ConfigVersion != bucket.ConfigVersion {
+			return ErrStorageConfigChanged
+		}
+		if uploaded.Duplicate {
+			if err := createImageTagLinks(tx, image.Id, tagIDs); err != nil {
+				return fmt.Errorf("save image tags: %w", err)
+			}
+			return nil
+		}
+		if sizeErr != nil {
+			return sizeErr
+		}
+		reserved, err := database.ReserveUsage(tx, bucket.Id, storageBytes)
+		if err != nil {
+			return err
+		}
+		if !reserved {
+			return ErrStorageCapacityExceeded
+		}
+		if err := tx.Create(&image).Error; err != nil {
+			return fmt.Errorf("save image record: %w", err)
+		}
+		if err := createImageTagLinks(tx, image.Id, tagIDs); err != nil {
+			return fmt.Errorf("save image tags: %w", err)
+		}
+		return nil
+	})
+	return image, err
+}
+
+func (s *UploadService) cleanupRolledBackObjects(bucket models.Buckets, store storage.Store, objects []interfaces.CreatedObject) {
+	if len(objects) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	for _, object := range objects {
+		var cleanupErr error
+		if store != nil {
+			cleanupErr = storage.DeleteIdempotent(ctx, store, object.Key)
+		} else {
+			cleanupErr = s.deleteUploaded(ctx, models.Image{Storage: bucket.Type, Url: object.Key}, bucket)
+		}
+		if cleanupErr != nil {
+			log.Printf("上传回滚清理失败，需核查孤儿对象 bucket=%d key=%q", bucket.Id, object.Key)
+		}
+	}
 }
 
 func createImageTagLinks(tx *gorm.DB, imageID int, tagIDs []int) error {
