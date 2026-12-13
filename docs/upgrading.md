@@ -221,6 +221,7 @@ v4.5.0 新增可选 PostgreSQL 16–18，SQLite 仍为默认：
 - **全局安全响应头**：默认响应附加 `X-Content-Type-Options: nosniff` 与 `Referrer-Policy: strict-origin-when-cross-origin`；SPA 页面、`/api/*` 与 `/api/docs` 附加 `X-Frame-Options: DENY` 和 `Content-Security-Policy: frame-ancestors 'none'`（不覆盖历史 SVG、用户头像和 `/api/docs` 的更严格策略），公共媒体代理不附带限制外站 `<img>`/`<video>` 嵌入的框架阻断头。
 - **媒体代理与 Referer 校验修复**：所有媒体响应均返回 `X-Content-Type-Options: nosniff`，缺失 MIME 时回退为 `application/octet-stream`；`Cache-Control: public, max-age=31536000` 仅对成功的非 SVG 媒体响应（`200`/`206`/`304`）设置，错误响应不再长期缓存；WebDAV 非 `200`/`206`/`304` 响应不再透传上游错误页面正文，按 `403`/`404`/`416` 原样或 `502` 空正文返回；代理错误响应不再拼接内部原始错误细节并统一状态码。防盗链本站域名不再信任未鉴权的 `X-Forwarded-Host`，改为优先取 `APP_URL` 主机名并回退到请求 `Host`（支持 IPv6），白名单域名匹配不区分大小写；反向代理部署开启防盗链时，需确保 `APP_URL` 或转发的 `Host` 与公网域名一致。
 - **登录会话轮换与限流隔离**：密码登录与 Passkey 登录均会轮换新的会话 ID 并销毁登录前的旧会话；`POST /api/v1/me/passkeys/registration/options` 与 `POST /api/v1/me/passkeys/{id}/revoke` 纳入 `password-change` 主体限流（5 分钟 5 次）；限流表按策略隔离（各策略独立 10,000 窗口上限，耗尽注册限流表不再阻塞登录或 PAT 请求），按 IP 限流时 IPv6 按 `/56` 前缀合并计数。
+- **按用户名渐进式登录冷却**：在原有按 IP 限流之外，同一用户名（忽略前后空白与大小写）连续登录失败达到 5 次及以上时触发渐进式冷却（`5s`、`15s`、`30s`、`60s`、`120s`，上限 `5` 分钟，不永久锁号），冷却期内返回 `429 rate_limit_exceeded` 与 `Retry-After`；对存在与不存在的用户名行为一致，登录成功或空闲满 30 分钟后自动清零。
 
 回滚限制：回滚至更早版本会重新引入外部 CDN 依赖、错误响应长期缓存、`X-Forwarded-Host` 防盗链绕过和共享限流表等问题；如需回滚应同步在反向代理层补齐等价安全响应头与转发头覆盖。
 
@@ -246,6 +247,17 @@ SQLite 改为默认启用 WAL 模式，并配合立即写事务与连接池减�
 
 - **数据库结构**：启动迁移会在 `buckets` 表自动新增 `config_version` 列（`INTEGER NOT NULL DEFAULT 1`），无需手工执行 SQL。回滚至忽略未知列的旧版本在 SQLite 与 PostgreSQL 上均可正常启动，但执行 SQLite 到 PostgreSQL 的 `db-migrate` 仍要求使用当前版本完成结构迁移后的源库。
 - **并发存储管理行为**：停用、修改和删除存储桶不再等待正在进行中的慢速远端上传。若上传期间目标存储桶被停用、删除，或修改了物理目标（S3/R2 端点或桶名、WebDAV URL、FTP 主机/端口/账号），在途上传会在提交记录时被拒绝并返回 `409 Conflict`（`storage_disabled` / `storage_config_changed`），同时自动按上传快照清理本次新写入的远端对象；仅轮换凭据或修改名称、容量、区域、直链域名时，在途上传可正常完成。
+
+### 上传图片自动无损剥离敏感元数据
+
+- 新上传的 JPEG、PNG、静态 / 动态 WebP 与 GIF 即使保留原格式（开启“保存原图”、命中跳过压缩格式、未开启 WebP 转换、WebP 压缩收益不足或动图），也会在不重编码像素的前提下自动剥离 EXIF、GPS、XMP、IPTC 与注释等敏感元数据，同时保留 JPEG 方向标记（仅非默认方向）和 ICC 色彩配置文件。
+- 剥离后文件的字节大小与内容哈希按剥离后的最终字节计算；已有历史图片不会被自动改写，如需清理历史文件中的元数据需在备份后自行重新处理。
+
+### 容器运行边界、健康检查与导入加固
+
+- **容器非 root 约束**：`docker-entrypoint.sh` 不再接受 `PUID=0` 或 `PGID=0`，需配置大于 `0` 的非 root 整数；持久化目录属主调整改为仅修改属主不匹配的条目且不跟随符号链接（`find ... -exec chown -h`），减少大图库重启耗时。
+- **健康检查探针**：新增免认证的 `GET` / `HEAD /healthz` 接口（数据库可达时返回 `200 {"status":"ok"}`，不可达时返回 `503 {"status":"unavailable"}`，响应附带 `Cache-Control: no-store`），镜像默认通过 `HEALTHCHECK` 探测该接口。
+- **站点图标地址与本地导入校验**：系统设置中的 `seo_icon` 仅接受空值、单斜杠站内相对路径或 `http://` / `https://` 链接，拒绝 `javascript:`、`data:`、`//...` 与控制字符；`import-local` 仅允许导入到 `default` 本地存储桶，并跳过符号链接文件与目录。
 
 ## 初始化与账号恢复
 

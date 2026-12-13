@@ -3,6 +3,7 @@ package routes
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -1004,7 +1005,8 @@ func TestLoginRateLimit(t *testing.T) {
 	router, _ := setupTestRouter(t, cfg)
 	for attempt := 1; attempt <= 11; attempt++ {
 		recorder := httptest.NewRecorder()
-		request := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"username":"nobody","password":"wrong"}`))
+		body := fmt.Sprintf(`{"username":"nobody-%d","password":"wrong"}`, attempt)
+		request := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(body))
 		request.Header.Set("Content-Type", "application/json")
 		router.ServeHTTP(recorder, request)
 		if attempt <= 10 && recorder.Code == http.StatusTooManyRequests {

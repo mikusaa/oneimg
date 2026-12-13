@@ -330,6 +330,56 @@ func TestSettingsUpdateValidatesChangedPathAndNameTemplates(t *testing.T) {
 	}
 }
 
+func TestSettingsUpdateValidatesSEOIconURL(t *testing.T) {
+	db := newServiceTestDB(t)
+	if err := db.Create(&models.Settings{SEOTitle: "site", DefaultStorage: 1}).Error; err != nil {
+		t.Fatal(err)
+	}
+	service := NewSettingsService(db)
+	str := func(v string) *string { return &v }
+
+	for _, tt := range []struct {
+		input string
+		want  string
+	}{
+		{"", ""},
+		{"   ", ""},
+		{"/favicon.ico", "/favicon.ico"},
+		{" /uploads/2026/icon.png?v=1 ", "/uploads/2026/icon.png?v=1"},
+		{"http://example.com/icon.png", "http://example.com/icon.png"},
+		{"https://cdn.example.com/assets/icon.webp", "https://cdn.example.com/assets/icon.webp"},
+	} {
+		updated, err := service.Update(SettingsPatch{SEOIcon: str(tt.input)})
+		if err != nil {
+			t.Fatalf("valid seo_icon %q failed: %v", tt.input, err)
+		}
+		if updated.SEOicon != tt.want {
+			t.Fatalf("seo_icon(%q) = %q, want %q", tt.input, updated.SEOicon, tt.want)
+		}
+	}
+
+	for _, invalid := range []string{
+		"javascript:alert(1)",
+		"JavaScript:alert(1)",
+		"data:image/svg+xml,<svg/>",
+		"vbscript:msgbox(1)",
+		"//evil.com/icon.png",
+		"/\\evil.com/icon.png",
+		"https://user:pass@example.com/icon.png",
+		"https:///icon.png",
+		"icon.png",
+		"/icon\n.png",
+		"/icon\x00.png",
+		"/icon\x7f.png",
+	} {
+		_, err := service.Update(SettingsPatch{SEOIcon: str(invalid)})
+		var fieldErr *SettingsFieldError
+		if !errors.As(err, &fieldErr) || fieldErr.Field != "seo_icon" || !errors.Is(err, ErrSettingsValidation) {
+			t.Fatalf("invalid seo_icon %q error = %v, want seo_icon validation error", invalid, err)
+		}
+	}
+}
+
 func TestStorageDeleteFailureKeepsDatabaseRecords(t *testing.T) {
 	db := newServiceTestDB(t)
 	bucket := models.Buckets{Id: 2, Name: "broken", Type: "unsupported", Capacity: 1024}

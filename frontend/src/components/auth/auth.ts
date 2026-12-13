@@ -5,12 +5,13 @@ export const isPasskeyCancellation = (error: unknown) => {
   return name === 'NotAllowedError' || name === 'AbortError' || value?.code === 'ERROR_CEREMONY_ABORTED'
 }
 
+const hasUnsafePathChars = (text: string) =>
+  !text.startsWith('/') || text.startsWith('//') || text.includes('\\') || /[\u0000-\u001f\u007f]/.test(text)
+
 /** 登录后返回的站内地址；只接受以单个 / 开头的同源路径，避免跳到其他网站 */
 export const safeRedirect = (value: unknown) => {
   if (typeof value !== 'string') return '/'
-  if (!value.startsWith('/') || value.startsWith('//') || value.includes('\\') || /[\u0000-\u001f\u007f]/.test(value)) {
-    return '/'
-  }
+  if (hasUnsafePathChars(value)) return '/'
   const baseOrigin = typeof window !== 'undefined' && window.location?.origin ? window.location.origin : 'http://localhost'
   let parsed: URL
   try {
@@ -18,8 +19,20 @@ export const safeRedirect = (value: unknown) => {
   } catch {
     return '/'
   }
-  if (parsed.origin !== baseOrigin || !parsed.pathname.startsWith('/') || parsed.pathname.startsWith('//')) return '/'
-  if (parsed.pathname === '/login' || parsed.pathname.startsWith('/login/') || parsed.pathname === '/register' || parsed.pathname.startsWith('/register/')) {
+  if (parsed.origin !== baseOrigin || hasUnsafePathChars(parsed.pathname)) return '/'
+  let decodedPathname: string
+  try {
+    decodedPathname = decodeURIComponent(parsed.pathname)
+  } catch {
+    return '/'
+  }
+  if (hasUnsafePathChars(decodedPathname)) return '/'
+  if (
+    parsed.pathname === '/login' || parsed.pathname.startsWith('/login/')
+    || parsed.pathname === '/register' || parsed.pathname.startsWith('/register/')
+    || decodedPathname === '/login' || decodedPathname.startsWith('/login/')
+    || decodedPathname === '/register' || decodedPathname.startsWith('/register/')
+  ) {
     return '/'
   }
   return parsed.pathname + parsed.search + parsed.hash

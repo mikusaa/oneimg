@@ -111,12 +111,12 @@ func objectDir(dir, storageType string) string {
 	parts := strings.Split(strings.ReplaceAll(dir, `\`, "/"), "/")
 	kept := make([]string, 0, len(parts))
 	for _, part := range parts {
-		if part == "." || part == ".." {
+		if part == "" || part == "." || part == ".." {
 			continue
 		}
 		kept = append(kept, part)
 	}
-	dir = strings.Trim(strings.Join(kept, "/"), "/")
+	dir = strings.Join(kept, "/")
 	if storageType == "default" && dir != "uploads" && !strings.HasPrefix(dir, "uploads/") {
 		return strings.TrimSuffix(PathJoin("uploads", dir), "/")
 	}
