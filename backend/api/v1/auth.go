@@ -2,7 +2,9 @@ package v1
 
 import (
 	"errors"
+	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -82,8 +84,15 @@ func (s *Server) login(c *gin.Context) {
 		writeProblem(c, http.StatusUnprocessableEntity, "validation_error", "用户名和密码不能为空")
 		return
 	}
+	if retryAfter, blocked := s.loginThrottle.Check(input.Username); blocked {
+		seconds := max(int(math.Ceil(retryAfter.Seconds())), 1)
+		c.Header("Retry-After", strconv.Itoa(seconds))
+		writeProblem(c, http.StatusTooManyRequests, "rate_limit_exceeded", "登录失败次数过多，请稍后重试")
+		return
+	}
 	user, err := s.svc(c).Accounts.Authenticate(input.Username, input.Password)
 	if errors.Is(err, services.ErrInvalidCredentials) {
+		s.loginThrottle.RecordFailure(input.Username)
 		writeProblem(c, http.StatusUnauthorized, "invalid_credentials", "用户名或密码错误")
 		return
 	}
@@ -95,6 +104,7 @@ func (s *Server) login(c *gin.Context) {
 		writeInternalProblem(c, "account_read_failed", "无法读取账户", err)
 		return
 	}
+	s.loginThrottle.Reset(input.Username)
 	if err := s.saveSession(c, &user); err != nil {
 		writeInternalProblem(c, "session_save_failed", "无法保存登录会话", err)
 		return

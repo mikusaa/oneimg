@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -364,9 +365,10 @@ func TestLoginRateLimitIPv6Prefix56(t *testing.T) {
 	}
 	router, _ := setupTestRouter(t, cfg)
 
-	attemptFrom := func(remoteAddr string) *httptest.ResponseRecorder {
+	attemptFrom := func(remoteAddr, username string) *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"username":"nobody","password":"wrong"}`))
+		body := fmt.Sprintf(`{"username":%q,"password":"wrong"}`, username)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		req.RemoteAddr = remoteAddr
 		router.ServeHTTP(rec, req)
@@ -374,19 +376,110 @@ func TestLoginRateLimitIPv6Prefix56(t *testing.T) {
 	}
 
 	for i := 0; i < 10; i++ {
-		rec := attemptFrom(fmt.Sprintf("[2001:db8:abcd:12%02x::1]:54321", i))
+		rec := attemptFrom(fmt.Sprintf("[2001:db8:abcd:12%02x::1]:54321", i), fmt.Sprintf("nobody-%d", i+1))
 		if rec.Code == http.StatusTooManyRequests {
 			t.Fatalf("attempt %d within /56 limited early", i+1)
 		}
 	}
 	// 11th request from a brand-new address inside the same /56 must hit 429.
-	limited := attemptFrom("[2001:db8:abcd:12ff:dead::99]:54321")
+	limited := attemptFrom("[2001:db8:abcd:12ff:dead::99]:54321", "nobody-11")
 	if limited.Code != http.StatusTooManyRequests || limited.Header().Get("Retry-After") == "" {
 		t.Fatalf("same /56 11th attempt status = %d, retry-after = %q", limited.Code, limited.Header().Get("Retry-After"))
 	}
 	// Request from a different /56 must still be allowed.
-	otherPrefix := attemptFrom("[2001:db8:abcd:1300::1]:54321")
+	otherPrefix := attemptFrom("[2001:db8:abcd:1300::1]:54321", "nobody-12")
 	if otherPrefix.Code == http.StatusTooManyRequests {
 		t.Fatalf("different /56 prefix was incorrectly rate limited")
 	}
+}
+
+func TestLoginPerUsernameProgressiveThrottle(t *testing.T) {
+	cfg := &config.Config{
+		AppURL:        "http://localhost:8080",
+		SqlitePath:    filepath.Join(t.TempDir(), "oneimg.db"),
+		SessionSecret: "test-session-secret",
+		ConfigSecret:  "test-config-secret-with-enough-bytes",
+	}
+	router, system := setupTestRouter(t, cfg)
+
+	hash, err := bcrypt.GenerateFromPassword([]byte("correct-password"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, username := range []string{"victim", "other-user"} {
+		user := models.User{
+			Username:   username,
+			Password:   string(hash),
+			Role:       models.RoleUser,
+			Permission: models.Permission{Codes: []string{}, Buckets: []int{}},
+		}
+		if err := system.Database.DB.Create(&user).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	attempt := func(ip, username, password string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		body := fmt.Sprintf(`{"username":%q,"password":%q}`, username, password)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", cfg.AppURL)
+		req.RemoteAddr = ip + ":54321"
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+
+	assertThrottled := func(t *testing.T, rec *httptest.ResponseRecorder, label string) {
+		t.Helper()
+		if rec.Code != http.StatusTooManyRequests {
+			t.Fatalf("%s status = %d, want 429 (body=%s)", label, rec.Code, rec.Body.String())
+		}
+		retryAfter, err := strconv.Atoi(rec.Header().Get("Retry-After"))
+		if err != nil || retryAfter < 1 {
+			t.Fatalf("%s invalid Retry-After header = %q", label, rec.Header().Get("Retry-After"))
+		}
+		if !strings.Contains(rec.Body.String(), `"rate_limit_exceeded"`) {
+			t.Fatalf("%s body = %s, want rate_limit_exceeded", label, rec.Body.String())
+		}
+	}
+
+	// 5 failed logins for the same existing username across 5 rotating IPs return 401.
+	for i := 1; i <= 5; i++ {
+		rec := attempt(fmt.Sprintf("198.51.100.%d", i), "victim", "wrong-password")
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("existing user attempt %d status = %d, want 401 (body=%s)", i, rec.Code, rec.Body.String())
+		}
+	}
+	// 6th attempt from a 6th IP hits per-username cooldown (429 + Retry-After), even with valid password or different casing.
+	assertThrottled(t, attempt("198.51.100.6", "victim", "correct-password"), "victim 6th attempt")
+	assertThrottled(t, attempt("198.51.100.6", " VICTIM ", "wrong-password"), "victim case-variant attempt")
+
+	// A different username from another IP is NOT blocked and logs in normally.
+	// Also verify 4 failures followed by a successful login resets its failure counter.
+	for i := 1; i <= 4; i++ {
+		rec := attempt(fmt.Sprintf("198.51.100.%d", 20+i), "other-user", "wrong-password")
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("other-user pre-login failure %d status = %d, want 401", i, rec.Code)
+		}
+	}
+	okRec := attempt("198.51.100.7", "other-user", "correct-password")
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("other-user login status = %d, want 200 (body=%s)", okRec.Code, okRec.Body.String())
+	}
+	// Counter was reset by successful login, so 4 more failures still return 401 (not 429).
+	for i := 1; i <= 4; i++ {
+		rec := attempt(fmt.Sprintf("198.51.100.%d", 30+i), "other-user", "wrong-password")
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("other-user post-reset failure %d status = %d, want 401", i, rec.Code)
+		}
+	}
+
+	// Nonexistent username follows the exact same 401 -> 429 progression (no user enumeration).
+	for i := 1; i <= 5; i++ {
+		rec := attempt(fmt.Sprintf("198.51.100.%d", 10+i), "nonexistent-user", "wrong-password")
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("nonexistent user attempt %d status = %d, want 401 (body=%s)", i, rec.Code, rec.Body.String())
+		}
+	}
+	assertThrottled(t, attempt("198.51.100.16", "nonexistent-user", "wrong-password"), "nonexistent 6th attempt")
 }

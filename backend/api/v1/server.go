@@ -12,6 +12,7 @@ import (
 type Server struct {
 	services      *services.Services
 	limiter       *rateLimiter
+	loginThrottle *loginThrottle
 	importLimiter *services.ImportLimiter
 	downloadImage func(context.Context, string, int64) (*multipart.FileHeader, func(), error)
 }
@@ -20,6 +21,7 @@ func NewServer(svc *services.Services) *Server {
 	return &Server{
 		services:      svc,
 		limiter:       newRateLimiter(),
+		loginThrottle: newLoginThrottle(),
 		importLimiter: services.NewImportLimiter(services.DefaultImportGlobalLimit, services.DefaultImportPerUserLimit),
 		downloadImage: services.DownloadRemoteImage,
 	}
