@@ -1,5 +1,5 @@
 import { computed, reactive, ref, watch } from 'vue'
-import { api, ApiError, type Image } from '@/api/client.ts'
+import { api, ApiError, errorMessage, type Image } from '@/api/client.ts'
 import { toast } from '@/components/ui/toast'
 import { useSession } from '@/composables/useSession'
 import { useTags } from '@/composables/useTags'
@@ -79,6 +79,7 @@ watch(allTags, list => {
 watch(autoStart, value => writeStorage(AUTO_START_KEY, value ? '1' : '0'))
 
 let sequence = 0
+let generation = 0
 
 const queued = computed(() => items.value.filter(item => item.status === 'queued'))
 const uploading = computed(() => items.value.filter(item => item.status === 'uploading'))
@@ -97,26 +98,31 @@ let optionsLoading: Promise<void> | null = null
 /** 读取 /upload-options：可用存储、允许的类型和大小上限；force 时重新请求 */
 export const loadUploadOptions = (force = false) => {
   if (force) optionsLoading = null
-  optionsLoading ??= api.uploadOptions()
-    .then(data => {
-      const storages = Array.isArray(data.storage_buckets) ? data.storage_buckets as Record<string, unknown>[] : []
-      const allowed = Array.isArray(data.allowed_types) ? (data.allowed_types as unknown[]).map(type => String(type).trim().toLowerCase()).filter(Boolean) : []
-      Object.assign(options, {
-        loaded: true,
-        videoEnabled: data.video_upload_enabled === true,
-        maxImageSize: Number(data.max_file_size) > 0 ? Number(data.max_file_size) : options.maxImageSize,
-        maxVideoSize: Number(data.max_video_file_size) > 0 ? Number(data.max_video_file_size) : options.maxVideoSize,
-        allowedTypes: allowed.length ? allowed : options.allowedTypes,
-        maxFiles: Number(data.max_files) > 0 ? Number(data.max_files) : DEFAULT_MAX_FILES,
-        defaultStorage: Number(data.default_storage) || 0,
-        storages: storages.map(storage => ({ id: Number(storage.id), name: String(storage.name ?? ''), type: String(storage.type ?? '') })),
+  if (!optionsLoading) {
+    const currentGeneration = generation
+    const pending = api.uploadOptions()
+      .then(data => {
+        if (currentGeneration !== generation) return
+        const storages = Array.isArray(data.storage_buckets) ? data.storage_buckets as Record<string, unknown>[] : []
+        const allowed = Array.isArray(data.allowed_types) ? (data.allowed_types as unknown[]).map(type => String(type).trim().toLowerCase()).filter(Boolean) : []
+        Object.assign(options, {
+          loaded: true,
+          videoEnabled: data.video_upload_enabled === true,
+          maxImageSize: Number(data.max_file_size) > 0 ? Number(data.max_file_size) : options.maxImageSize,
+          maxVideoSize: Number(data.max_video_file_size) > 0 ? Number(data.max_video_file_size) : options.maxVideoSize,
+          allowedTypes: allowed.length ? allowed : options.allowedTypes,
+          maxFiles: Number(data.max_files) > 0 ? Number(data.max_files) : DEFAULT_MAX_FILES,
+          defaultStorage: Number(data.default_storage) || 0,
+          storages: storages.map(storage => ({ id: Number(storage.id), name: String(storage.name ?? ''), type: String(storage.type ?? '') })),
+        })
+        ensureBucket()
       })
-      ensureBucket()
-    })
-    .catch(error => {
-      optionsLoading = null
-      throw error
-    })
+      .catch(error => {
+        if (optionsLoading === pending) optionsLoading = null
+        throw error
+      })
+    optionsLoading = pending
+  }
   return optionsLoading
 }
 
@@ -146,7 +152,9 @@ const release = (item: UploadItem) => {
 export const addFiles = async (input: FileList | File[]) => {
   const files = [...input]
   if (!files.length) return
+  const currentGeneration = generation
   if (!options.loaded) await loadUploadOptions().catch(() => undefined)
+  if (currentGeneration !== generation) return 0
 
   const pending = new Set(items.value.filter(item => item.file && (item.status === 'queued' || item.status === 'uploading')).map(item => fingerprint(item.file!)))
   let room = options.maxFiles - queued.value.length
@@ -188,8 +196,12 @@ export const addFiles = async (input: FileList | File[]) => {
 }
 
 const problemDetail = (error: unknown, fallback: string) => {
-  if (error instanceof ApiError) return error.problem?.detail || fallback
-  if (error instanceof Error && error.message === 'Network request failed') return '网络连接失败'
+  if (error instanceof ApiError) return errorMessage(error, fallback)
+  if (error instanceof Error) {
+    if (error.message === 'Network request failed') return '网络连接失败'
+    if (error.message === 'Request aborted') return '上传已取消'
+    if (error.message === 'Request timed out') return '上传超时，请重试'
+  }
   return fallback
 }
 
@@ -206,6 +218,7 @@ const summarize = (batch: UploadItem[]) => {
 export const startUpload = async () => {
   const batch = queued.value.filter(item => item.file)
   if (!batch.length || busy.value) return
+  const currentGeneration = generation
   const target = bucketId.value
   const tags = [...tagIds.value]
 
@@ -219,11 +232,13 @@ export const startUpload = async () => {
 
   try {
     const result = await api.uploadImages(form, value => {
+      if (currentGeneration !== generation) return
       for (const item of batch) {
         item.progress = value
         item.processing = value >= 100
       }
     })
+    if (currentGeneration !== generation) return
     const files = Array.isArray(result?.files) ? result.files : []
     batch.forEach((item, index) => {
       const file = files[index]
@@ -239,6 +254,7 @@ export const startUpload = async () => {
     completedBatches.value += 1
     summarize(batch)
   } catch (error) {
+    if (currentGeneration !== generation) return
     const detail = problemDetail(error, '上传失败')
     batch.forEach(item => Object.assign(item, { status: 'failed', processing: false, error: detail, retryable: true }))
     toast.error(`上传失败：${detail}`)
@@ -249,6 +265,7 @@ export const startUpload = async () => {
 
 /** 从 URL 导入图片：直接请求服务器，结果显示在同一个列表里 */
 export const importFromUrl = async (url: string) => {
+  const currentGeneration = generation
   const name = (() => {
     try { return decodeURIComponent(new URL(url).pathname.split('/').filter(Boolean).pop() || '') || url } catch { return url }
   })()
@@ -259,11 +276,13 @@ export const importFromUrl = async (url: string) => {
   items.value.push(item)
   try {
     const image = await api.importImage({ url, bucket_id: item.bucketId || undefined, tag_ids: item.tagIds })
+    if (currentGeneration !== generation) return false
     Object.assign(item, { status: 'done', processing: false, image, size: image.original_file_size || image.file_size })
     completedBatches.value += 1
     toast.success('已导入图片')
     return true
   } catch (error) {
+    if (currentGeneration !== generation) return false
     const detail = problemDetail(error, '导入失败')
     Object.assign(item, { status: 'failed', processing: false, error: detail })
     toast.error(`导入失败：${detail}`)
@@ -297,6 +316,10 @@ export const clearItems = () => {
 export const hasPendingUploads = hasPending
 
 const reset = () => {
+  generation += 1
+  optionsLoading = null
+  options.loaded = false
+  options.storages = []
   items.value.forEach(release)
   items.value = []
   tagIds.value = []

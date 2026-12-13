@@ -471,7 +471,7 @@ paths:
         提供已有 id 必须具有 storage:update 权限，越权在使用已有秘密及联网之前返回 403 permission_denied。
         无 id 时使用显式提供的新配置。更换端点或账户但未提供新凭证返回 422 credentials_required_for_new_endpoint。
       tags: [Storage]
-      requestBody: { $ref: '#/components/requestBodies/Storage' }
+      requestBody: { $ref: '#/components/requestBodies/StorageConnectionTest' }
       responses:
         '200': { $ref: '#/components/responses/DataResponse' }
         '403': { $ref: '#/components/responses/ProblemResponse' }
@@ -636,6 +636,9 @@ components:
     Storage:
       required: true
       content: { application/json: { schema: { $ref: '#/components/schemas/StorageRequest' } } }
+    StorageConnectionTest:
+      required: true
+      content: { application/json: { schema: { $ref: '#/components/schemas/StorageConnectionTestRequest' } } }
   responses:
     StatsReadFailedResponse:
       description: 数据库统计查询失败，返回 stats_read_failed，不返回全零成功响应
@@ -959,6 +962,12 @@ components:
       properties: { image_ids: { type: array, minItems: 1, items: { type: integer, minimum: 1 } }, add_tag_ids: { type: array, items: { type: integer, minimum: 1 } }, remove_tag_ids: { type: array, items: { type: integer, minimum: 1 } } }
     StorageRequest:
       type: object
+      additionalProperties: false
+      required: [name, type, capacity_bytes, config]
+      properties: { name: { type: string }, type: { type: string, enum: [default, s3, r2, ftp, webdav] }, capacity_bytes: { type: integer, format: int64, minimum: 0, maximum: 9223372036854775807, description: OneImg 配置的逻辑配额，0 表示无限制；超出 int64 返回 422 validation_error }, config: { $ref: '#/components/schemas/StorageConfig' } }
+    StorageConnectionTestRequest:
+      type: object
+      additionalProperties: false
       required: [name, type, capacity_bytes, config]
       properties: { id: { type: integer, minimum: 1 }, name: { type: string }, type: { type: string, enum: [default, s3, r2, ftp, webdav] }, capacity_bytes: { type: integer, format: int64, minimum: 0, maximum: 9223372036854775807, description: OneImg 配置的逻辑配额，0 表示无限制；超出 int64 返回 422 validation_error }, config: { $ref: '#/components/schemas/StorageConfig' } }
     CreateUserRequest:

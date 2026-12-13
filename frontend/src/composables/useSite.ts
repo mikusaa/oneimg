@@ -51,32 +51,39 @@ const applyFavicon = (value: string) => {
 
 let loading: Promise<Readonly<SiteConfig>> | null = null
 
-/** 读取公开的站点信息，整个页面生命周期只请求一次；失败时沿用默认值 */
+/** 读取公开的站点信息，成功一次后缓存；失败时沿用默认值并允许后续导航重试 */
 export const loadSiteConfig = () => {
-  loading ??= (async () => {
-    try {
-      const response = await apiFetch('/api/v1/public/config')
-      if (!response.ok) throw new Error(`请求失败：${response.status} ${response.statusText}`)
-      const result = await response.json()
-      const data = result?.data?.site
-      if (!data) throw new Error(result?.detail || '获取站点信息失败：无数据')
-      Object.assign(site, {
-        title: data.title || site.title,
-        description: data.description || '',
-        keywords: data.keywords || '',
-        icp: data.icp || '',
-        publicSecurity: data.public_security || '',
-        icon: data.icon || '',
-      })
-      setMetaTag('description', site.description)
-      setMetaTag('keywords', site.keywords)
-      applyFavicon(site.icon)
-    } catch (error) {
-      console.error('获取站点信息失败:', error)
-      toast.error(error instanceof Error ? error.message : '获取站点信息失败：网络异常')
-    }
-    return readonly(site)
-  })()
+  if (!loading) {
+    let failed = false
+    const pending = (async () => {
+      try {
+        const response = await apiFetch('/api/v1/public/config')
+        if (!response.ok) throw new Error(`请求失败：${response.status} ${response.statusText}`)
+        const result = await response.json()
+        const data = result?.data?.site
+        if (!data) throw new Error(result?.detail || '获取站点信息失败：无数据')
+        Object.assign(site, {
+          title: data.title || site.title,
+          description: data.description || '',
+          keywords: data.keywords || '',
+          icp: data.icp || '',
+          publicSecurity: data.public_security || '',
+          icon: data.icon || '',
+        })
+        setMetaTag('description', site.description)
+        setMetaTag('keywords', site.keywords)
+        applyFavicon(site.icon)
+      } catch (error) {
+        failed = true
+        loading = null
+        console.error('获取站点信息失败:', error)
+        toast.error(error instanceof Error ? error.message : '获取站点信息失败：网络异常')
+      }
+      return readonly(site)
+    })()
+    if (!failed) loading = pending
+    return pending
+  }
   return loading
 }
 
