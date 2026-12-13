@@ -84,10 +84,10 @@ func TestSingleImageDeleteUsesBoundedIndexedQueries(t *testing.T) {
 					Detail string `gorm:"column:detail"`
 				}
 				planSQL := fmt.Sprintf(
-					"EXPLAIN QUERY PLAN SELECT id, bucket_id, url, thumbnail FROM images WHERE %s IN (?, ?) AND +bucket_id IN (?) AND id NOT IN (?)",
+					"EXPLAIN QUERY PLAN SELECT id, bucket_id, url, thumbnail FROM images WHERE %s IN (?, ?) AND id NOT IN (?)",
 					tc.col,
 				)
-				if err := db.Raw(planSQL, "/uploads/img-2.png", "uploads/img-2.png", 1, 2).Scan(&rows).Error; err != nil {
+				if err := db.Raw(planSQL, "/uploads/img-2.png", "uploads/img-2.png", 2).Scan(&rows).Error; err != nil {
 					t.Fatal(err)
 				}
 				details := make([]string, 0, len(rows))
@@ -102,10 +102,10 @@ func TestSingleImageDeleteUsesBoundedIndexedQueries(t *testing.T) {
 						return err
 					}
 					planSQL := fmt.Sprintf(
-						"EXPLAIN SELECT id, bucket_id, url, thumbnail FROM images WHERE %s IN (?, ?) AND bucket_id IN (?) AND id NOT IN (?)",
+						"EXPLAIN SELECT id, bucket_id, url, thumbnail FROM images WHERE %s IN (?, ?) AND id NOT IN (?)",
 						tc.col,
 					)
-					return tx.Raw(planSQL, "/uploads/img-2.png", "uploads/img-2.png", 1, 2).Scan(&lines).Error
+					return tx.Raw(planSQL, "/uploads/img-2.png", "uploads/img-2.png", 2).Scan(&lines).Error
 				}); err != nil {
 					t.Fatal(err)
 				}

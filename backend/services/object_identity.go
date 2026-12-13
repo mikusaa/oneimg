@@ -132,7 +132,6 @@ func imageObjectKeys(image models.Image, bucket models.Buckets) ([]string, error
 const (
 	refLookupCandidateChunkSize = 400
 	refLookupExcludedSQLMax     = 250
-	refLookupBucketChunkSize    = 200
 )
 
 type physicalNamespace struct {
@@ -305,7 +304,6 @@ func findReferencedPhysicalKeys(
 	}
 
 	ownerByID := make(map[int]models.Buckets)
-	matchingBucketIDs := make([]int, 0)
 	candidateSet := make(map[string]struct{}, len(targetValues)*4)
 	candidateValues := make([]string, 0, len(targetValues)*4)
 
@@ -340,11 +338,10 @@ func findReferencedPhysicalKeys(
 		}
 		if ownerMatched {
 			ownerByID[owner.Id] = owner
-			matchingBucketIDs = append(matchingBucketIDs, owner.Id)
 		}
 	}
 
-	if len(matchingBucketIDs) == 0 || len(candidateValues) == 0 {
+	if len(ownerByID) == 0 || len(candidateValues) == 0 {
 		return referenced, nil
 	}
 
@@ -354,53 +351,40 @@ func findReferencedPhysicalKeys(
 	}
 	useSQLExclude := len(excludedIDs) > 0 && len(excludedIDs) <= refLookupExcludedSQLMax
 
-	bucketFilter := "bucket_id IN ?"
-	if db.Dialector.Name() == "sqlite" {
-		// Prevent SQLite without ANALYZE from choosing idx_images_bucket_id over idx_images_url / idx_images_thumbnail.
-		bucketFilter = "+bucket_id IN ?"
-	}
-
-	for bStart := 0; bStart < len(matchingBucketIDs); bStart += refLookupBucketChunkSize {
-		bEnd := bStart + refLookupBucketChunkSize
-		if bEnd > len(matchingBucketIDs) {
-			bEnd = len(matchingBucketIDs)
+	// Query solely on the high-selectivity url/thumbnail indexes and filter matching
+	// buckets in Go so neither SQLite nor PostgreSQL falls back to idx_images_bucket_id.
+	for cStart := 0; cStart < len(candidateValues); cStart += refLookupCandidateChunkSize {
+		cEnd := cStart + refLookupCandidateChunkSize
+		if cEnd > len(candidateValues) {
+			cEnd = len(candidateValues)
 		}
-		bucketChunk := matchingBucketIDs[bStart:bEnd]
+		candChunk := candidateValues[cStart:cEnd]
 
-		for cStart := 0; cStart < len(candidateValues); cStart += refLookupCandidateChunkSize {
-			cEnd := cStart + refLookupCandidateChunkSize
-			if cEnd > len(candidateValues) {
-				cEnd = len(candidateValues)
+		for _, column := range []string{"url", "thumbnail"} {
+			var rows []models.Image
+			query := db.Select("id", "bucket_id", "url", "thumbnail").
+				Where(column+" IN ?", candChunk)
+			if useSQLExclude {
+				query = query.Where("id NOT IN ?", excludedIDs)
 			}
-			candChunk := candidateValues[cStart:cEnd]
-
-			for _, column := range []string{"url", "thumbnail"} {
-				var rows []models.Image
-				query := db.Select("id", "bucket_id", "url", "thumbnail").
-					Where(column+" IN ?", candChunk).
-					Where(bucketFilter, bucketChunk)
-				if useSQLExclude {
-					query = query.Where("id NOT IN ?", excludedIDs)
+			if err := query.Find(&rows).Error; err != nil {
+				return nil, err
+			}
+			for _, row := range rows {
+				if _, skip := excludedSet[row.Id]; skip {
+					continue
 				}
-				if err := query.Find(&rows).Error; err != nil {
+				owner, ok := ownerByID[row.BucketId]
+				if !ok {
+					continue
+				}
+				keys, err := imageObjectKeys(row, owner)
+				if err != nil {
 					return nil, err
 				}
-				for _, row := range rows {
-					if _, skip := excludedSet[row.Id]; skip {
-						continue
-					}
-					owner, ok := ownerByID[row.BucketId]
-					if !ok {
-						continue
-					}
-					keys, err := imageObjectKeys(row, owner)
-					if err != nil {
-						return nil, err
-					}
-					for _, key := range keys {
-						if targetKeySet[key] {
-							referenced[key] = true
-						}
+				for _, key := range keys {
+					if targetKeySet[key] {
+						referenced[key] = true
 					}
 				}
 			}
