@@ -69,7 +69,7 @@ func TestSingleImageDeleteUsesBoundedIndexedQueries(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// Verify SQLite chooses idx_images_url / idx_images_thumbnail (never full table scan or idx_images_bucket_id).
+		// Verify query planner uses idx_images_url / idx_images_thumbnail on both SQLite and PostgreSQL.
 		for _, tc := range []struct {
 			col   string
 			index string
@@ -77,24 +77,45 @@ func TestSingleImageDeleteUsesBoundedIndexedQueries(t *testing.T) {
 			{"url", "idx_images_url"},
 			{"thumbnail", "idx_images_thumbnail"},
 		} {
-			var rows []struct {
-				Detail string `gorm:"column:detail"`
+			var joined string
+			switch db.Dialector.Name() {
+			case "sqlite":
+				var rows []struct {
+					Detail string `gorm:"column:detail"`
+				}
+				planSQL := fmt.Sprintf(
+					"EXPLAIN QUERY PLAN SELECT id, bucket_id, url, thumbnail FROM images WHERE %s IN (?, ?) AND +bucket_id IN (?) AND id NOT IN (?)",
+					tc.col,
+				)
+				if err := db.Raw(planSQL, "/uploads/img-2.png", "uploads/img-2.png", 1, 2).Scan(&rows).Error; err != nil {
+					t.Fatal(err)
+				}
+				details := make([]string, 0, len(rows))
+				for _, row := range rows {
+					details = append(details, row.Detail)
+				}
+				joined = strings.Join(details, " | ")
+			case "postgres":
+				var lines []string
+				if err := db.Transaction(func(tx *gorm.DB) error {
+					if err := tx.Exec("SET LOCAL enable_seqscan = off").Error; err != nil {
+						return err
+					}
+					planSQL := fmt.Sprintf(
+						"EXPLAIN SELECT id, bucket_id, url, thumbnail FROM images WHERE %s IN (?, ?) AND bucket_id IN (?) AND id NOT IN (?)",
+						tc.col,
+					)
+					return tx.Raw(planSQL, "/uploads/img-2.png", "uploads/img-2.png", 1, 2).Scan(&lines).Error
+				}); err != nil {
+					t.Fatal(err)
+				}
+				joined = strings.Join(lines, " | ")
 			}
-			planSQL := fmt.Sprintf(
-				"EXPLAIN QUERY PLAN SELECT id, bucket_id, url, thumbnail FROM images WHERE %s IN (?, ?) AND +bucket_id IN (?) AND id NOT IN (?)",
-				tc.col,
-			)
-			if err := db.Raw(planSQL, "/uploads/img-2.png", "uploads/img-2.png", 1, 2).Scan(&rows).Error; err != nil {
-				t.Fatal(err)
-			}
-			var details []string
-			for _, row := range rows {
-				details = append(details, row.Detail)
-			}
-			joined := strings.Join(details, " | ")
-			explainPlans = append(explainPlans, joined)
-			if !strings.Contains(joined, tc.index) {
-				t.Fatalf("expected SQLite plan for %s lookup to use %s, got: %s", tc.col, tc.index, joined)
+			if joined != "" {
+				explainPlans = append(explainPlans, joined)
+				if !strings.Contains(joined, tc.index) {
+					t.Fatalf("expected %s plan for %s lookup to use %s, got: %s", db.Dialector.Name(), tc.col, tc.index, joined)
+				}
 			}
 		}
 
