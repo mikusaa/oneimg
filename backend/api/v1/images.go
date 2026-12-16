@@ -26,6 +26,8 @@ type imageDTO struct {
 	ID               int       `json:"id"`
 	URL              string    `json:"url"`
 	Thumbnail        string    `json:"thumbnail"`
+	Poster           string    `json:"poster"`
+	IsAnimated       bool      `json:"is_animated"`
 	FileName         string    `json:"file_name"`
 	OriginalFileName string    `json:"original_file_name"`
 	OriginalFileSize int64     `json:"original_file_size"`
@@ -49,7 +51,7 @@ func toImageDTO(item services.ImageRecord) imageDTO {
 		tags = append(tags, toTagDTO(tag))
 	}
 	image := item.Image
-	return imageDTO{ID: image.Id, URL: image.Url, Thumbnail: image.Thumbnail, FileName: image.FileName,
+	return imageDTO{ID: image.Id, URL: image.Url, Thumbnail: image.Thumbnail, Poster: image.Poster, IsAnimated: image.IsAnimated, FileName: image.FileName,
 		OriginalFileName: image.OriginalFileName, OriginalFileSize: image.OriginalFileSize, FileSize: image.FileSize,
 		MimeType: image.MimeType, Width: image.Width, Height: image.Height, Storage: image.Storage,
 		BucketID: image.BucketId, UserID: image.UserId, UploaderRole: item.UploaderRole, Tags: tags, CreatedAt: image.CreatedAt.UTC()}

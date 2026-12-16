@@ -43,6 +43,13 @@ func lookupImageByPath(db *gorm.DB, cleanPath string) (models.Image, bool, error
 	if res.RowsAffected > 0 {
 		return imageModel, true, nil
 	}
+	res = db.Where("poster = ?", cleanPath).Order("id ASC").Limit(1).Find(&imageModel)
+	if res.Error != nil {
+		return models.Image{}, false, res.Error
+	}
+	if res.RowsAffected > 0 {
+		return imageModel, true, nil
+	}
 	return models.Image{}, false, nil
 }
 
@@ -100,11 +107,14 @@ func ImageProxy(c *gin.Context) bool {
 
 	var imageUrl string
 	mimeType := imageModel.MimeType
-	isThumbnail := imageModel.Thumbnail == cleanPath
-	if isThumbnail {
+	switch {
+	case imageModel.Thumbnail == cleanPath:
 		imageUrl = imageModel.Thumbnail
 		mimeType = "image/webp"
-	} else {
+	case imageModel.Poster == cleanPath:
+		imageUrl = imageModel.Poster
+		mimeType = "image/webp"
+	default:
 		imageUrl = imageModel.Url
 	}
 	if isSVGMedia(c, mimeType) {

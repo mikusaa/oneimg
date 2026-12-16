@@ -431,17 +431,18 @@ func (s *StorageService) purgeOneBatch(
 	}
 
 	batchIDs := make([]int, 0, len(images))
-	batchKeys := make([]string, 0, len(images)*2)
-	inBatchRefs := make(map[string]int, len(images)*2)
+	batchKeys := make([]string, 0, len(images)*3)
+	inBatchRefs := make(map[string]int, len(images)*3)
 	type imgKeys struct {
-		urlKey   string
-		thumbKey string
+		urlKey    string
+		thumbKey  string
+		posterKey string
 	}
 	imageKeyMap := make([]imgKeys, len(images))
 
 	for i, img := range images {
 		batchIDs = append(batchIDs, img.Id)
-		seenOnImage := make(map[string]struct{}, 2)
+		seenOnImage := make(map[string]struct{}, 3)
 		if img.Url != "" {
 			key, err := physicalIdentity(*bucket, img.Url)
 			if err != nil {
@@ -457,6 +458,15 @@ func (s *StorageService) purgeOneBatch(
 				return false, fmt.Errorf("%w: physical identity is unavailable", ErrStorageDelete)
 			}
 			imageKeyMap[i].thumbKey = key
+			batchKeys = append(batchKeys, key)
+			seenOnImage[key] = struct{}{}
+		}
+		if strings.TrimSpace(img.Poster) != "" {
+			key, err := physicalIdentity(*bucket, img.Poster)
+			if err != nil {
+				return false, fmt.Errorf("%w: physical identity is unavailable", ErrStorageDelete)
+			}
+			imageKeyMap[i].posterKey = key
 			batchKeys = append(batchKeys, key)
 			seenOnImage[key] = struct{}{}
 		}
@@ -495,12 +505,15 @@ func (s *StorageService) purgeOneBatch(
 		}
 
 		keys := imageKeyMap[i]
-		seenOnImage := make(map[string]struct{}, 2)
+		seenOnImage := make(map[string]struct{}, 3)
 		if keys.urlKey != "" {
 			seenOnImage[keys.urlKey] = struct{}{}
 		}
 		if keys.thumbKey != "" {
 			seenOnImage[keys.thumbKey] = struct{}{}
+		}
+		if keys.posterKey != "" {
+			seenOnImage[keys.posterKey] = struct{}{}
 		}
 		for key := range seenOnImage {
 			inBatchRefs[key]--
@@ -512,6 +525,9 @@ func (s *StorageService) purgeOneBatch(
 		}
 		if keys.thumbKey == "" || keys.thumbKey == keys.urlKey || externallyReferenced[keys.thumbKey] || inBatchRefs[keys.thumbKey] > 0 {
 			target.Thumbnail = ""
+		}
+		if keys.posterKey == "" || keys.posterKey == keys.urlKey || keys.posterKey == keys.thumbKey || externallyReferenced[keys.posterKey] || inBatchRefs[keys.posterKey] > 0 {
+			target.Poster = ""
 		}
 
 		if err := deleteStoredImage(ctx, target, *bucket); err != nil {

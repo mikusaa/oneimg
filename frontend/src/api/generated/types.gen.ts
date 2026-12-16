@@ -80,6 +80,14 @@ export type Image = {
     id: number;
     url: string;
     thumbnail: string;
+    /**
+     * 动图首帧静态 WebP 地址，非动图或未生成时为空字符串
+     */
+    poster: string;
+    /**
+     * 是否为多帧动图（GIF / Animated WebP）
+     */
+    is_animated: boolean;
     file_name: string;
     original_file_name: string;
     original_file_size: number;
@@ -317,6 +325,10 @@ export type SettingsPatch = {
     original_image?: boolean;
     save_webp?: boolean;
     thumbnail?: boolean;
+    /**
+     * 动图（GIF / 动画 WebP）上传时是否在主图同目录生成首帧静态 WebP
+     */
+    animated_poster?: boolean;
     registration_enabled?: boolean;
     save_original_name?: boolean;
     /**

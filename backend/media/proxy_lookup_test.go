@@ -38,6 +38,7 @@ func TestLookupImageByPathPrecedenceOrderAndErrors(t *testing.T) {
 		FileName:  "only-thumb.png",
 		Url:       "/uploads/only-thumb-main.png",
 		Thumbnail: "/thumbnails/only-thumb.webp",
+		Poster:    "/uploads/only-thumb-main.poster.webp",
 		MimeType:  "image/png",
 	}
 	dupFirst := models.Image{
@@ -64,6 +65,11 @@ func TestLookupImageByPathPrecedenceOrderAndErrors(t *testing.T) {
 	got, found, err = lookupImageByPath(db.DB, "/thumbnails/only-thumb.webp")
 	if err != nil || !found || got.Id != onlyThumb.Id {
 		t.Fatalf("thumbnail lookup failed: got=(id=%d, found=%v, err=%v), want id=%d", got.Id, found, err, onlyThumb.Id)
+	}
+
+	got, found, err = lookupImageByPath(db.DB, "/uploads/only-thumb-main.poster.webp")
+	if err != nil || !found || got.Id != onlyThumb.Id {
+		t.Fatalf("poster lookup failed: got=(id=%d, found=%v, err=%v), want id=%d", got.Id, found, err, onlyThumb.Id)
 	}
 
 	got, found, err = lookupImageByPath(db.DB, "/uploads/dup.png")

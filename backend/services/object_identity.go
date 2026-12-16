@@ -116,7 +116,7 @@ func normalizedPhysicalEndpoint(raw string) (string, error) {
 
 func imageObjectKeys(image models.Image, bucket models.Buckets) ([]string, error) {
 	var keys []string
-	for _, value := range []string{image.Url, image.Thumbnail} {
+	for _, value := range []string{image.Url, image.Thumbnail, image.Poster} {
 		if value == "" {
 			continue
 		}
@@ -274,11 +274,11 @@ func findReferencedPhysicalKeys(
 	excludedIDs []int,
 	allBuckets []models.Buckets,
 ) (map[string]bool, error) {
-	targetKeySet := make(map[string]bool, len(images)*2)
-	targetValues := make([]string, 0, len(images)*2)
-	seenTargetVal := make(map[string]struct{}, len(images)*2)
+	targetKeySet := make(map[string]bool, len(images)*3)
+	targetValues := make([]string, 0, len(images)*3)
+	seenTargetVal := make(map[string]struct{}, len(images)*3)
 	for _, img := range images {
-		for _, value := range []string{img.Url, img.Thumbnail} {
+		for _, value := range []string{img.Url, img.Thumbnail, img.Poster} {
 			if value == "" {
 				continue
 			}
@@ -360,9 +360,9 @@ func findReferencedPhysicalKeys(
 		}
 		candChunk := candidateValues[cStart:cEnd]
 
-		for _, column := range []string{"url", "thumbnail"} {
+		for _, column := range []string{"url", "thumbnail", "poster"} {
 			var rows []models.Image
-			query := db.Select("id", "bucket_id", "url", "thumbnail").
+			query := db.Select("id", "bucket_id", "url", "thumbnail", "poster").
 				Where(column+" IN ?", candChunk)
 			if useSQLExclude {
 				query = query.Where("id NOT IN ?", excludedIDs)
@@ -405,7 +405,7 @@ func unreferencedImageObjects(db *gorm.DB, image models.Image, bucket models.Buc
 		return image, err
 	}
 	target := image
-	for _, field := range []*string{&target.Url, &target.Thumbnail} {
+	for _, field := range []*string{&target.Url, &target.Thumbnail, &target.Poster} {
 		if *field == "" {
 			continue
 		}
@@ -421,7 +421,7 @@ func unreferencedImageObjects(db *gorm.DB, image models.Image, bucket models.Buc
 }
 
 func distinctDeletionTarget(image models.Image, bucket models.Buckets, seen map[string]bool) (models.Image, error) {
-	for _, field := range []*string{&image.Url, &image.Thumbnail} {
+	for _, field := range []*string{&image.Url, &image.Thumbnail, &image.Poster} {
 		if *field == "" {
 			continue
 		}

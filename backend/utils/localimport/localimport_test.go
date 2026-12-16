@@ -638,3 +638,32 @@ func TestImportAllowedTypesSemantics(t *testing.T) {
 		})
 	}
 }
+
+func TestImportSkipsPosterFilesAndMarksAnimatedWebP(t *testing.T) {
+	animBytes, err := os.ReadFile(filepath.Join("..", "images", "testdata", "animated.webp"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmp := t.TempDir()
+	root := filepath.Join(tmp, "uploads")
+	dataRoot := filepath.Join(tmp, "data")
+	writeFile(t, filepath.Join(root, "2026", "12", "clip-1.webp"), animBytes)
+	writeFile(t, filepath.Join(root, "2026", "12", "clip-1.poster.webp"), encodeWebP(t))
+
+	db := testDB(t)
+	summary, err := NewImporter(db, quietOptions(root, dataRoot)).Run()
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if summary.Imported != 1 || summary.SkippedIgnored != 1 || summary.Failed != 0 {
+		t.Fatalf("summary = %+v, want imported=1 skipped_ignored=1 failed=0", summary)
+	}
+
+	var imageModel models.Image
+	if err := db.First(&imageModel).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !imageModel.IsAnimated || imageModel.Thumbnail == "" {
+		t.Fatalf("expected animated webp to have is_animated=true and thumbnail, got %+v", imageModel)
+	}
+}

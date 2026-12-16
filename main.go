@@ -20,6 +20,7 @@ import (
 	"oneimg/backend/routes"
 	"oneimg/backend/utils/dbmigrate"
 	"oneimg/backend/utils/localimport"
+	"oneimg/backend/utils/posterbackfill"
 )
 
 // 导入静态资源
@@ -83,6 +84,14 @@ func main() {
 
 	if len(os.Args) > 1 && os.Args[1] == "import-local" {
 		code := localimport.RunCLI(os.Args[2:], system.Database.DB)
+		if err := system.Database.Close(); err != nil {
+			log.Printf("关闭数据库连接失败: %v", err)
+		}
+		os.Exit(code)
+	}
+
+	if len(os.Args) > 1 && os.Args[1] == "backfill-posters" {
+		code := posterbackfill.RunCLI(os.Args[2:], system.Database.DB)
 		if err := system.Database.Close(); err != nil {
 			log.Printf("关闭数据库连接失败: %v", err)
 		}

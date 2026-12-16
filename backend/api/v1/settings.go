@@ -19,7 +19,7 @@ var settingGroupPermission = map[string]string{
 
 var settingGroupKeys = map[string][]string{
 	"upload":   {"default_storage", "default_path", "file_name", "max_file_size", "video_upload_enabled", "max_video_file_size", "allowed_types", "save_original_name", "cdn_domain"},
-	"image":    {"original_image", "save_webp", "thumbnail", "main_image_quality", "skip_compress_formats"},
+	"image":    {"original_image", "save_webp", "thumbnail", "animated_poster", "main_image_quality", "skip_compress_formats"},
 	"security": {"registration_enabled", "referer_white_enable", "referer_white_list"},
 	"seo":      {"seo_title", "seo_description", "seo_keywords", "seo_icp", "public_security", "seo_icon"},
 }
@@ -30,6 +30,7 @@ type settingsPatchRequest struct {
 	OriginalImage       *bool   `json:"original_image"`
 	SaveWebP            *bool   `json:"save_webp"`
 	Thumbnail           *bool   `json:"thumbnail"`
+	AnimatedPoster      *bool   `json:"animated_poster"`
 	RegistrationEnabled *bool   `json:"registration_enabled"`
 	SaveOriginalName    *bool   `json:"save_original_name"`
 	DefaultStorage      *int    `json:"default_storage"`
@@ -91,7 +92,7 @@ func (s *Server) patchSettings(c *gin.Context) {
 		}
 	}
 	item, err := s.svc(c).Settings.Update(services.SettingsPatch{
-		OriginalImage: input.OriginalImage, SaveWebP: input.SaveWebP, Thumbnail: input.Thumbnail,
+		OriginalImage: input.OriginalImage, SaveWebP: input.SaveWebP, Thumbnail: input.Thumbnail, AnimatedPoster: input.AnimatedPoster,
 		RegistrationEnabled: input.RegistrationEnabled, SaveOriginalName: input.SaveOriginalName,
 		VideoUploadEnabled: input.VideoUploadEnabled, MaxVideoFileSize: input.MaxVideoFileSize,
 		DefaultStorage: input.DefaultStorage, MaxFileSize: input.MaxFileSize, AllowedTypes: input.AllowedTypes,
@@ -193,7 +194,7 @@ func (r settingsPatchRequest) groups() []string {
 	if r.VideoUploadEnabled != nil || r.MaxVideoFileSize != nil || r.DefaultStorage != nil || r.MaxFileSize != nil || r.AllowedTypes != nil || r.SaveOriginalName != nil || r.DefaultPath != nil || r.FileName != nil || r.CDNDomain != nil {
 		add("upload")
 	}
-	if r.OriginalImage != nil || r.SaveWebP != nil || r.Thumbnail != nil || r.MainImageQuality != nil || r.SkipCompressFormats != nil {
+	if r.OriginalImage != nil || r.SaveWebP != nil || r.Thumbnail != nil || r.AnimatedPoster != nil || r.MainImageQuality != nil || r.SkipCompressFormats != nil {
 		add("image")
 	}
 	if r.RegistrationEnabled != nil || r.RefererWhiteEnable != nil || r.RefererWhiteList != nil {
@@ -208,7 +209,7 @@ func (r settingsPatchRequest) groups() []string {
 func settingsMap(item models.Settings) map[string]any {
 	return map[string]any{
 		"video_upload_enabled": item.VideoUploadEnabled, "max_video_file_size": item.MaxVideoFileSize,
-		"original_image": item.OriginalImage, "save_webp": item.SaveWebp, "thumbnail": item.Thumbnail,
+		"original_image": item.OriginalImage, "save_webp": item.SaveWebp, "thumbnail": item.Thumbnail, "animated_poster": item.AnimatedPoster,
 		"registration_enabled": item.StartRegister, "save_original_name": item.SaveOriginalName,
 		"default_storage": item.DefaultStorage, "max_file_size": item.MaxFileSize, "allowed_types": item.AllowedTypes,
 		"main_image_quality": item.MainImageQuality, "skip_compress_formats": item.SkipCompressFormat,

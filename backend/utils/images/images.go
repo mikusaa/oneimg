@@ -63,6 +63,8 @@ type ProcessedImage struct {
 	OriginalSize    int64  // 原始文件字节数
 	CompressedBytes []byte // 处理后的字节
 	ThumbnailBytes  []byte // 缩略图字节
+	PosterBytes     []byte // 动图首帧静态 WebP 字节
+	IsAnimated      bool   // 是否为多帧动图（GIF / Animated WebP）
 	Width           int    // 图片宽度
 	Height          int    // 图片高度
 	Format          string // 最终格式
@@ -77,6 +79,7 @@ type OriginalImageInfo struct {
 	Height         int
 	Format         string
 	MimeType       string
+	IsAnimated     bool
 	ThumbnailBytes []byte
 }
 
@@ -95,9 +98,14 @@ func (s *ImageService) InspectOriginalImageContext(ctx context.Context, data []b
 	if err != nil {
 		return nil, err
 	}
-	info := &OriginalImageInfo{Width: cfg.Width, Height: cfg.Height, Format: format, MimeType: normalizeMimeType(format, "")}
+	info := &OriginalImageInfo{Width: cfg.Width, Height: cfg.Height, Format: format, MimeType: normalizeMimeType(format, ""), IsAnimated: animated}
 	if animated {
-		return info, nil
+		frame, err := s.decodeFirstFrame(data, format, cfg.Width, cfg.Height)
+		if err != nil {
+			return nil, err
+		}
+		info.ThumbnailBytes, err = s.generateThumbnail(frame, format, info.MimeType)
+		return info, err
 	}
 	img, _, err := s.decodeBytes(data)
 	if err != nil {
@@ -131,7 +139,7 @@ func (s *ImageService) ProcessImageContext(ctx context.Context, file io.Reader, 
 	if setting.AllowedTypes != "" && !slices.Contains(strings.Split(setting.AllowedTypes, ","), mime) {
 		return nil, ErrUnsupportedFormat
 	}
-	processed := &ProcessedImage{OriginalSize: int64(len(data)), Width: cfg.Width, Height: cfg.Height, Format: format, MimeType: mime}
+	processed := &ProcessedImage{OriginalSize: int64(len(data)), Width: cfg.Width, Height: cfg.Height, Format: format, MimeType: mime, IsAnimated: animated}
 	if animated {
 		stripped, err := StripMetadata(data, format)
 		if err != nil {
@@ -139,6 +147,30 @@ func (s *ImageService) ProcessImageContext(ctx context.Context, file io.Reader, 
 		}
 		processed.CompressedBytes = stripped
 		data = nil
+		if setting.AnimatedPoster || setting.Thumbnail {
+			frame, err := s.decodeFirstFrame(stripped, format, cfg.Width, cfg.Height)
+			if err != nil {
+				return nil, err
+			}
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if setting.AnimatedPoster {
+				processed.PosterBytes, err = s.generateAnimatedPoster(frame, normalizePosterQuality(setting.MainImageQuality))
+				if err != nil {
+					return nil, err
+				}
+			}
+			if setting.Thumbnail {
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+				processed.ThumbnailBytes, err = s.generateThumbnail(frame, format, mime)
+				if err != nil {
+					return nil, err
+				}
+			}
+		}
 	} else {
 		img, _, err := s.decodeBytes(data)
 		if err != nil {

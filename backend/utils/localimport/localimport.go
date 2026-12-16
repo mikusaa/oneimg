@@ -24,6 +24,7 @@ import (
 	"oneimg/backend/database"
 	"oneimg/backend/models"
 	"oneimg/backend/utils/images"
+	"oneimg/backend/utils/uploads"
 )
 
 type Options struct {
@@ -176,7 +177,7 @@ func (i *Importer) Run() (Summary, error) {
 			return nil
 		}
 
-		if !isSupportedImageFile(path) {
+		if !isSupportedImageFile(path) || uploads.IsPosterFileName(filepath.Base(path)) {
 			summary.SkippedIgnored++
 			return nil
 		}
@@ -291,6 +292,7 @@ func (i *Importer) importFile(root, path string, summary *Summary) error {
 	imageModel := models.Image{
 		Url:              imageURL,
 		Thumbnail:        thumbnailURL,
+		IsAnimated:       info.IsAnimated,
 		FileName:         filepath.Base(path),
 		OriginalFileName: filepath.Base(path),
 		OriginalFileSize: int64(len(fileBytes)),

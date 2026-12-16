@@ -301,7 +301,7 @@ const summary = computed(() => {
             ]"
             @click="index = itemIndex"
           >
-            <MediaThumb :src="item.thumbnail || item.url" :alt="name(item)" :video="isVideo(item)" class="h-full w-full" />
+            <MediaThumb :src="item.thumbnail || item.poster || item.url" :alt="name(item)" :video="isVideo(item)" class="h-full w-full" />
           </button>
         </div>
         <img v-for="src in neighbors" :key="src" :src="src" alt="" hidden>

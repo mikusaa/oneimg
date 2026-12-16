@@ -160,10 +160,12 @@ func (s *UploadService) commitUploadedFile(
 		sizeErr      error
 	)
 	if !uploaded.Duplicate {
-		storageBytes, sizeErr = database.StorageBytes(uploaded.FileSize, uploaded.ThumbnailSize)
+		storageBytes, sizeErr = database.StorageBytes(uploaded.FileSize, uploaded.ThumbnailSize, uploaded.PosterSize)
 		image = models.Image{
 			Url:              uploaded.URL,
 			Thumbnail:        uploaded.ThumbnailURL,
+			Poster:           uploaded.PosterURL,
+			IsAnimated:       uploaded.IsAnimated,
 			FileName:         uploaded.FileName,
 			OriginalFileName: uploaded.OriginalFileName,
 			OriginalFileSize: uploaded.OriginalFileSize,

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -43,6 +44,40 @@ func thumbnailFileName(fileName string) string {
 		return fileName + ".webp"
 	}
 	return strings.TrimSuffix(fileName, ext) + ".webp"
+}
+
+// PosterPathForKey returns the companion first-frame static WebP key in the same directory as key.
+func PosterPathForKey(key string) string {
+	clean := strings.TrimPrefix(strings.ReplaceAll(strings.TrimSpace(key), `\`, "/"), "/")
+	if clean == "" {
+		return ""
+	}
+	dir := path.Dir(clean)
+	base := path.Base(clean)
+	ext := path.Ext(base)
+	posterName := strings.TrimSuffix(base, ext) + ".poster.webp"
+	if dir == "." || dir == "" {
+		return "/" + posterName
+	}
+	return "/" + dir + "/" + posterName
+}
+
+// ThumbnailPathForKey returns the thumbnail key corresponding to a stored main object key.
+func ThumbnailPathForKey(key string) string {
+	clean := strings.TrimPrefix(strings.ReplaceAll(strings.TrimSpace(key), `\`, "/"), "/")
+	if clean == "" {
+		return ""
+	}
+	dir := path.Dir(clean)
+	if dir == "." {
+		dir = ""
+	}
+	return ensureLeadingSlash(buildThumbnailPath(dir, path.Base(clean)))
+}
+
+// IsPosterFileName reports whether name uses the derived animated poster suffix.
+func IsPosterFileName(name string) bool {
+	return strings.HasSuffix(strings.ToLower(strings.TrimSpace(name)), ".poster.webp")
 }
 
 func localThumbnailFilePath(thumbnailPath string) string {
@@ -90,6 +125,8 @@ func findDuplicateUploadResult(c *gin.Context, bucket *models.Buckets, contentHa
 		ID:               imageModel.Id,
 		URL:              imageModel.Url,
 		ThumbnailURL:     imageModel.Thumbnail,
+		PosterURL:        imageModel.Poster,
+		IsAnimated:       imageModel.IsAnimated,
 		Storage:          imageModel.Storage,
 		FileName:         imageModel.FileName,
 		OriginalFileName: imageModel.OriginalFileName,

@@ -374,7 +374,7 @@ onBeforeUnmount(() => {
                     @dblclick="openViewer(image)"
                     @keydown.space.prevent="toggleSelected(image.id)"
                   >
-                    <MediaThumb :src="image.thumbnail || image.url" :alt="name(image)" :video="isVideo(image)" class="h-full w-full transition-transform duration-[450ms] ease-[cubic-bezier(.3,.7,.4,1)] group-hover:scale-[1.04]" />
+                    <MediaThumb :src="image.thumbnail || image.poster || image.url" :alt="name(image)" :video="isVideo(image)" class="h-full w-full transition-transform duration-[450ms] ease-[cubic-bezier(.3,.7,.4,1)] group-hover:scale-[1.04]" />
                   </button>
                   <button
                     type="button"
@@ -388,6 +388,9 @@ onBeforeUnmount(() => {
                   </button>
                   <span v-if="isVideo(image)" class="pointer-events-none absolute right-2 top-2 inline-flex h-[22px] items-center gap-[3px] rounded-[7px] bg-black/55 px-[7px] text-[11px] font-semibold text-white backdrop-blur-[6px]">
                     <i class="ri-play-fill" aria-hidden="true" />{{ (image.mime_type.split('/')[1] || '').toUpperCase() }}
+                  </span>
+                  <span v-else-if="image.is_animated" class="pointer-events-none absolute right-2 top-2 inline-flex h-[22px] items-center rounded-[7px] bg-black/55 px-[7px] text-[11px] font-semibold text-white backdrop-blur-[6px]">
+                    GIF
                   </span>
                   <div class="tile-quick absolute bottom-2 right-2 z-[2] flex gap-1">
                     <button type="button" class="tile-quick-btn w-7 !px-0" :aria-label="`放大查看 ${name(image)}`" title="放大查看" @click="openViewer(image)"><i class="ri-zoom-in-line" aria-hidden="true" /></button>
@@ -441,7 +444,7 @@ onBeforeUnmount(() => {
                 <td>
                   <div class="flex min-w-0 items-center gap-3">
                     <button type="button" class="h-10 w-10 flex-none overflow-hidden rounded-lg border border-oi-line" :aria-label="`放大查看 ${name(image)}`" @click="openViewer(image)">
-                      <MediaThumb :src="image.thumbnail || image.url" :alt="name(image)" :video="isVideo(image)" class="h-full w-full" />
+                      <MediaThumb :src="image.thumbnail || image.poster || image.url" :alt="name(image)" :video="isVideo(image)" class="h-full w-full" />
                     </button>
                     <button type="button" class="min-w-0 text-left" :aria-label="`查看详情 ${name(image)}`" @click="inspect(image)">
                       <span class="block max-w-[260px] truncate font-[540] text-oi-ink">{{ name(image) }}</span>

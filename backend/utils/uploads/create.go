@@ -119,6 +119,7 @@ func createProcessedUpload(c *gin.Context, setting *models.Settings, bucket *mod
 		}
 		key := ensureLeadingSlash(PathJoin(subdir, name))
 		thumb := ensureLeadingSlash(buildThumbnailPath(subdir, name))
+		poster := PosterPathForKey(key)
 		if _, err := processed.Body.Seek(0, io.SeekStart); err != nil {
 			return nil, err
 		}
@@ -131,16 +132,21 @@ func createProcessedUpload(c *gin.Context, setting *models.Settings, bucket *mod
 			return nil, err
 		}
 		created := []interfaces.CreatedObject{{Key: key}}
+		cleanupCreated := func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			for _, obj := range created {
+				if cleanupErr := writer.remove(ctx, obj.Key); cleanupErr != nil {
+					log.Printf("对象清理失败，需核查孤儿对象 bucket=%d key=%q", bucket.Id, obj.Key)
+				}
+			}
+		}
 		thumbnailURL := ""
 		var thumbnailSize int64
 		if setting.Thumbnail && len(processed.ThumbnailBytes) > 0 {
 			err := writer.create(c.Request.Context(), thumb, bytes.NewReader(processed.ThumbnailBytes), "image/webp")
 			if errors.Is(err, storageobject.ErrConflict) {
-				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-				if cleanupErr := writer.remove(ctx, key); cleanupErr != nil {
-					log.Printf("对象清理失败，需核查孤儿对象 bucket=%d key=%q", bucket.Id, key)
-				}
-				cancel()
+				cleanupCreated()
 				continue
 			}
 			if err == nil {
@@ -152,10 +158,27 @@ func createProcessedUpload(c *gin.Context, setting *models.Settings, bucket *mod
 				log.Printf("缩略图写入失败 bucket=%d key=%q: %s", bucket.Id, thumb, sanitizeUploadError(err))
 			}
 		}
+		posterURL := ""
+		var posterSize int64
+		if setting.AnimatedPoster && len(processed.PosterBytes) > 0 {
+			err := writer.create(c.Request.Context(), poster, bytes.NewReader(processed.PosterBytes), "image/webp")
+			if errors.Is(err, storageobject.ErrConflict) {
+				cleanupCreated()
+				continue
+			}
+			if err == nil {
+				posterURL, posterSize = poster, int64(len(processed.PosterBytes))
+				created = append(created, interfaces.CreatedObject{Key: poster})
+			} else if errors.Is(err, storageobject.ErrOutcomeUncertain) {
+				logUncertainObject(err, bucket.Id, poster)
+			} else {
+				log.Printf("动图首帧写入失败 bucket=%d key=%q: %s", bucket.Id, poster, sanitizeUploadError(err))
+			}
+		}
 		return &interfaces.ImageUploadResult{
 			Success: true, Message: "上传成功", FileName: name, OriginalFileName: header.Filename,
-			OriginalFileSize: processed.OriginalSize, FileSize: processed.FileSize, ThumbnailSize: thumbnailSize,
-			MimeType: processed.MimeType, URL: key, ThumbnailURL: thumbnailURL, Storage: bucket.Type,
+			OriginalFileSize: processed.OriginalSize, FileSize: processed.FileSize, ThumbnailSize: thumbnailSize, PosterSize: posterSize,
+			MimeType: processed.MimeType, URL: key, ThumbnailURL: thumbnailURL, PosterURL: posterURL, IsAnimated: processed.IsAnimated, Storage: bucket.Type,
 			Width: processed.Width, Height: processed.Height, ContentHash: processed.ContentHash,
 			CreatedAt: time.Now().Format("2006-01-02 15:04:05"), CreatedObjects: created,
 		}, nil

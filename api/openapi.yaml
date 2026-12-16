@@ -804,11 +804,13 @@ components:
         count: { type: integer, format: int64, minimum: 0, description: 当前用户可见文件中带有该标签的数量 }
     Image:
       type: object
-      required: [id, url, thumbnail, file_name, original_file_name, original_file_size, file_size, mime_type, width, height, storage, bucket_id, user_id, uploader_role, tags, created_at]
+      required: [id, url, thumbnail, poster, is_animated, file_name, original_file_name, original_file_size, file_size, mime_type, width, height, storage, bucket_id, user_id, uploader_role, tags, created_at]
       properties:
         id: { type: integer }
         url: { type: string }
         thumbnail: { type: string }
+        poster: { type: string, description: 动图首帧静态 WebP 地址，非动图或未生成时为空字符串 }
+        is_animated: { type: boolean, description: 是否为多帧动图（GIF / Animated WebP） }
         file_name: { type: string }
         original_file_name: { type: string }
         original_file_size: { type: integer, format: int64 }
@@ -992,6 +994,7 @@ components:
         original_image: { type: boolean }
         save_webp: { type: boolean }
         thumbnail: { type: boolean }
+        animated_poster: { type: boolean, default: true, description: 动图（GIF / 动画 WebP）上传时是否在主图同目录生成首帧静态 WebP }
         registration_enabled: { type: boolean }
         save_original_name: { type: boolean }
         default_storage: { type: integer, minimum: 1, description: 必须是已存在且未停用的存储，指向已停用存储返回 422 storage_disabled }

@@ -234,6 +234,7 @@ func (s *ImageService) attachMetadata(images []models.Image) ([]ImageRecord, err
 		domain := domainByBucket[image.BucketId]
 		image.Url = publicurl.BuildCDNForStorage(setting, image.Storage, publicurl.BuildForStorage(image.Storage, domain, image.Url))
 		image.Thumbnail = publicurl.BuildCDNForStorage(setting, image.Storage, publicurl.BuildForStorage(image.Storage, domain, image.Thumbnail))
+		image.Poster = publicurl.BuildCDNForStorage(setting, image.Storage, publicurl.BuildForStorage(image.Storage, domain, image.Poster))
 		itemTags := tagsByImage[image.Id]
 		if itemTags == nil {
 			itemTags = []models.Tags{}
@@ -299,7 +300,7 @@ func (s *ImageService) Delete(ctx context.Context, id int) error {
 }
 
 func deleteStoredImage(ctx context.Context, image models.Image, bucket models.Buckets) error {
-	if image.Url == "" && strings.TrimSpace(image.Thumbnail) == "" {
+	if image.Url == "" && strings.TrimSpace(image.Thumbnail) == "" && strings.TrimSpace(image.Poster) == "" {
 		return nil
 	}
 	targetBucket := bucket
@@ -318,7 +319,12 @@ func deleteStoredImage(ctx context.Context, image models.Image, bucket models.Bu
 		}
 	}
 	if strings.TrimSpace(image.Thumbnail) != "" && image.Thumbnail != image.Url {
-		return storage.DeleteIdempotent(ctx, store, image.Thumbnail)
+		if err := storage.DeleteIdempotent(ctx, store, image.Thumbnail); err != nil {
+			return err
+		}
+	}
+	if strings.TrimSpace(image.Poster) != "" && image.Poster != image.Url && image.Poster != image.Thumbnail {
+		return storage.DeleteIdempotent(ctx, store, image.Poster)
 	}
 	return nil
 }

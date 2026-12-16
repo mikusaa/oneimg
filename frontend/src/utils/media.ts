@@ -1,10 +1,20 @@
-export type MediaRecord = { mime_type?: string; url?: string; file_name?: string; original_file_name?: string }
+export type MediaRecord = {
+  mime_type?: string
+  url?: string
+  poster?: string
+  is_animated?: boolean
+  width?: number
+  height?: number
+  file_name?: string
+  original_file_name?: string
+}
 export function safeMediaURL(value: unknown): string {
   if (typeof value !== 'string' || !value.trim() || value.trim().startsWith('//')) return ''
   try {
-    const url = new URL(value, window.location.origin + '/')
+    const base = typeof window !== 'undefined' ? window.location.origin + '/' : 'http://localhost/'
+    const url = new URL(value, base)
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return ''
-    return url.href
+    return typeof window !== 'undefined' ? url.href : (value.startsWith('/') ? url.pathname + url.search + url.hash : url.href)
   } catch { return '' }
 }
 export function safeDownloadName(value: string): string {
@@ -22,6 +32,11 @@ export function mediaLink(media: MediaRecord, format: string, url = media.url ||
   const video = isVideo(media)
   if (format === 'html' || format === 'gif') {
     if (video) return `<video src="${html(url)}" ${format === 'gif' ? 'autoplay loop muted' : 'controls'} playsinline></video>`
+    const poster = format === 'gif' ? safeMediaURL(media.poster) : ''
+    if (poster) {
+      const dims = media.width && media.height ? ` width="${media.width}" height="${media.height}"` : ''
+      return `<img src="${html(poster)}" data-animated-src="${html(url)}"${dims} alt="${html(name)}">`
+    }
     return `<img src="${html(url)}" alt="${html(name)}">`
   }
   if (format === 'markdown') {
